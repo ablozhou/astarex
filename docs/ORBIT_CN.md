@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="imgs/logo.png" alt="Astarex Logo" width="80" />
+</p>
+
 # Orbit：基于不可变拓扑的对象路由（Object Routing Based on Immutable Topology）
 
 [English](ORBIT.md) · 简体中文

@@ -1,6 +1,21 @@
-# Astarex（星云存储）
+<p align="center">
+  <img src="docs/imgs/logo-text.png" alt="Astarex Logo" width="260" />
+</p>
 
-[English](README.md) · 简体中文
+<h1 align="center">星云存储（Astarex）</h1>
+
+<p align="center">
+  <strong>AI 原生去中心化存储底座</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
+  <a href="README.md"><img src="https://img.shields.io/badge/Language-English-blue.svg" alt="English Readme"></a>
+  <a href="docs/PRD_CN.md"><img src="https://img.shields.io/badge/PRD-%E4%BA%A7%E5%93%81%E9%9C%80%E6%B1%82-brightgreen.svg" alt="PRD"></a>
+  <a href="docs/ARCHITECTURE_CN.md"><img src="https://img.shields.io/badge/Architecture-%E7%B3%BB%E7%BB%9F%E6%9E%B6%E6%9E%84-orange.svg" alt="Architecture"></a>
+  <a href="docs/ORBIT_CN.md"><img src="https://img.shields.io/badge/Orbit-%E8%B7%AF%E7%94%B1%E7%AE%97%E6%B3%95-purple.svg" alt="Orbit"></a>
+  <a href="docs/DEV_GUIDE_CN.md"><img src="https://img.shields.io/badge/Dev_Guide-%E5%BC%80%E5%8F%91%E6%8C%87%E5%8D%97-teal.svg" alt="Developer Guide"></a>
+</p>
 
 **云厂商无关，大模型厂商无关——数据真正属于你自己，AI 也永远忠于你个人。**
 

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="imgs/logo.png" alt="Astarex Logo" width="80" />
+</p>
+
 # Product Requirements Document (PRD): Astarex
 
 English · [简体中文](PRD_CN.md)

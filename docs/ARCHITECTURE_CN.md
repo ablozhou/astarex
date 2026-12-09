@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="imgs/logo.png" alt="Astarex Logo" width="80" />
+</p>
+
 # 系统架构与工程设计文档：星云存储（Astarex）
 
 [English](ARCHITECTURE.md) · 简体中文

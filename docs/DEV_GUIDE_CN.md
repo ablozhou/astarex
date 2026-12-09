@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="imgs/logo.png" alt="Astarex Logo" width="80" />
+</p>
+
 # Astarex 开发与测试指南
 
 [English](DEV_GUIDE.md) · 简体中文

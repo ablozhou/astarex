@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="imgs/logo.png" alt="Astarex Logo" width="80" />
+</p>
+
 # 产品需求文档（PRD）：星云存储（Astarex）
 
 [English](PRD.md) · 简体中文

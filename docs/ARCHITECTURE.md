@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="imgs/logo.png" alt="Astarex Logo" width="80" />
+</p>
+
 # System Architecture & Engineering Specification: Astarex
 
 English · [简体中文](ARCHITECTURE_CN.md)

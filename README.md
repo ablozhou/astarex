@@ -1,6 +1,21 @@
-# Astarex
+<p align="center">
+  <img src="docs/imgs/logo-text.png" alt="Astarex Logo" width="260" />
+</p>
 
-English · [简体中文](README_CN.md)
+<h1 align="center">Astarex</h1>
+
+<p align="center">
+  <strong>AI-Native Decentralized Storage Fabric</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
+  <a href="README_CN.md"><img src="https://img.shields.io/badge/Language-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-blue.svg" alt="Chinese Readme"></a>
+  <a href="docs/PRD.md"><img src="https://img.shields.io/badge/PRD-Document-brightgreen.svg" alt="PRD"></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Architecture-Specification-orange.svg" alt="Architecture"></a>
+  <a href="docs/ORBIT.md"><img src="https://img.shields.io/badge/Orbit-Algorithm-purple.svg" alt="Orbit"></a>
+  <a href="docs/DEV_GUIDE.md"><img src="https://img.shields.io/badge/Developer-Guide-teal.svg" alt="Developer Guide"></a>
+</p>
 
 **Cloud-vendor agnostic, AI-model agnostic—your data truly belongs to you, and your AI remains loyal to you alone.**
 

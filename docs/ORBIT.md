@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="imgs/logo.png" alt="Astarex Logo" width="80" />
+</p>
+
 # Orbit: Object Routing Based on Immutable Topology
 
 English · [简体中文](ORBIT_CN.md)
