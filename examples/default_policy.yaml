@@ -1,0 +1,28 @@
+rules:
+  - prefix: /.agents
+    class: vault
+    encryption: e2e
+    replicas: 2
+    cross_cloud: true
+    sync_mode: quorum
+
+  - prefix: /public
+    class: public
+    encryption: none
+    replicas: 1
+    preferred_tier: zero-egress
+    sync_mode: primary
+
+  - prefix: /tmp
+    class: ephemeral
+    encryption: e2e
+    replicas: 1
+    allow_ephemeral: true
+    ttl: 24h
+    sync_mode: primary
+
+  - prefix: /
+    class: standard
+    encryption: e2e
+    replicas: 1
+    sync_mode: primary

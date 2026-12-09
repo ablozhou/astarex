@@ -1,0 +1,82 @@
+# Astarex
+
+English · [简体中文](README_CN.md)
+
+**Cloud-vendor agnostic, AI-model agnostic—your data truly belongs to you, and your AI remains loyal to you alone.**
+
+Astarex pools your local disks, home NAS, and cloud storage into one global, end-to-end encrypted space with zero servers to run.
+
+---
+
+## Why Astarex?
+
+### The Background
+
+Everyone will soon rely on personal AI agents, yet today's infrastructure leaves everyday users behind:
+
+- **Most people use agents on their phones—and don't have a server**: In the future, most people will talk to AI agents from their phones. Ordinary users cannot and should not have to rent and maintain an always-on cloud server just to keep their agent's memory and files alive.
+- **Switching devices breaks your agent**: Use an AI on your phone today, switch to your laptop or tablet tomorrow, or try a new AI model—and your context disappears. Every platform traps your agent's memory inside its own walled garden.
+- **No single home for personal data & evolving agent memory**: Your documents and photos live across phones, laptops, NAS boxes, and cloud drives, while your agent's continuously evolving private data (memories, preferences, learned skills) needs a durable, encrypted, rollback-safe home you own.
+- **Traditional distributed storage is too heavy and costly**: Conventional systems require central metadata servers, trigger expensive cross-cloud data transfer fees when storage nodes change, and choke on the millions of tiny files AI agents generate.
+
+### What Problems Does Astarex Solve?
+
+Astarex gives you a **global, cloud-vendor-agnostic user storage fabric** for both your **personal data** and your **agent's continuously evolving private data**:
+
+1. **Phone-First & Zero Servers to Run**  
+   No central metadata database and no proxy server to maintain. Pool free-tier object storage, existing cloud drives, a home NAS, or local disks—and access them directly from your phone or desktop.
+2. **Switch Any Device, Always Reach *Your* Agent**  
+   Move seamlessly between your phone, laptop, and cloud workers while always connecting to the same end-to-end encrypted personal data and agent memory. If an agent corrupts its memory, roll back that folder to a clean snapshot in one step without losing work elsewhere.
+3. **Cloud-Vendor Agnostic & `$0` Passive Migration Fees**  
+   Never locked into one cloud or AI provider. When you add a cheaper cloud bucket or a new NAS, new writes use it immediately while older files stay in place—eliminating surprise cross-cloud egress bills.
+4. **A Truly Decentralized Personal Homepage**  
+   Drop articles, notes, or a resume into your public folder and serve a globally reachable, multi-cloud-redundant personal homepage—owned by you, never locked into a social platform or single host.
+5. **Built for Tiny AI Files & Compute-Near-Data**  
+   Tiny files are embedded directly into index pages or packed together automatically (cutting cloud `PUT` calls by over 99%). For multi-gigabyte datasets, your phone sends a temporary, read-only link so nearby cloud compute processes the data in place.
+
+---
+
+## Try It Locally
+
+From the repository root (requires Go 1.26.5 or later), try the basic **init, write, list, locate, and read** workflow locally with no cloud account required:
+
+```sh
+# 1. Install the ax binary into GOPATH/bin (so you can run `ax` directly)
+go install ./cmd/ax
+
+# 2. Initialize your local space and default account
+ax init --user andy --domain local
+
+# 3. Write, list, locate, and read a file
+echo "Hello Astarex" | ax put - ax:///docs/hello.txt
+ax ls ax:///docs/
+ax locate ax:///docs/hello.txt
+ax get ax:///docs/hello.txt
+```
+
+- `ax get` prints `Hello Astarex`.
+- `ax locate` shows which storage pool region holds the file and its logical byte coverage.
+
+For snapshots, scoped UCAN tokens, MCP server testing, on-disk layout, and automated tests, see the [Developer & Testing Guide](docs/DEV_GUIDE.md).
+
+---
+
+## Current Status & Backends
+
+| Area | Current Scope |
+| --- | --- |
+| **Core Storage & Versioning** | Go SDK and `ax` CLI, local filesystem pools, adaptive inline / packed / striped file layouts, atomic batch writes, snapshots, and prefix rollback. |
+| **S3-Compatible Storage** | Built-in SigV4 adapter supporting custom endpoints and per-pool credentials (`fabric.Options.PoolCredentials`). Verify range reads and conditional writes (`If-None-Match` / `If-Match`) before using an endpoint as an index primary. |
+| **Declarative Policies** | Path-prefix rules for encryption, cross-cloud replication, and TTL expiry. See [default_policy.yaml](examples/default_policy.yaml) and [personal_hybrid_starmap.json](examples/personal_hybrid_starmap.json). |
+| **Planned (Phase 2 & 3)** | OS mounts (FUSE / FileProvider / WinFsp), passthrough external mounts, Rclone bridge (70+ cloud drives), HTTPS personal homepage gateway, and northbound S3 gateway. |
+
+---
+
+## Documentation
+
+| Guide | English | 简体中文 |
+| --- | --- | --- |
+| Product vision, use cases & roadmap | [PRD](docs/PRD.md) | [产品需求文档](docs/PRD_CN.md) |
+| System architecture, protocols & Go SPI | [Architecture](docs/ARCHITECTURE.md) | [系统架构文档](docs/ARCHITECTURE_CN.md) |
+| Orbit (Object Routing Based on Immutable Topology) | [Orbit](docs/ORBIT.md) | [Orbit 算法文档](docs/ORBIT_CN.md) |
+| CLI reference, MCP debugging & testing | [Developer Guide](docs/DEV_GUIDE.md) | [开发与测试指南](docs/DEV_GUIDE_CN.md) |

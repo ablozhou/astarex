@@ -1,0 +1,11 @@
+# Local-only planning & scratch docs
+.docs/
+
+# Build artifacts
+ax
+ax.exe
+*.exe
+*.test
+
+# Local Astarex runtime state
+.astarex/

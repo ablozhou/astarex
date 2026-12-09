@@ -1,0 +1,41 @@
+{
+  "domain": "abloz.com",
+  "version": 1,
+  "updated_at": "2026-12-08T00:00:00Z",
+  "public_key": "ed25519:MCowBQYDK2VwAyEAexample_replace_with_domain_key",
+  "pools": [
+    {
+      "id": "r2-global-hot",
+      "provider": "cloudflare-r2",
+      "region": "wnam",
+      "endpoint": "https://<account>.r2.cloudflarestorage.com/ax-hot",
+      "adapter": "s3",
+      "weight": 100,
+      "tier": "zero-egress",
+      "roles": ["index", "hot", "public"],
+      "ephemeral": false
+    },
+    {
+      "id": "home-nas-synology",
+      "provider": "private-nas",
+      "region": "ca-west-home",
+      "endpoint": "https://nas.tailnet.ts.net:9000/ax-chunks",
+      "adapter": "s3",
+      "weight": 200,
+      "tier": "private",
+      "roles": ["hot", "cold"],
+      "ephemeral": false
+    },
+    {
+      "id": "onedrive-cold-archive",
+      "provider": "microsoft-onedrive",
+      "region": "global",
+      "endpoint": "rclone://onedrive-personal/astarex-packs",
+      "adapter": "rclone",
+      "weight": 50,
+      "tier": "cold-archive",
+      "roles": ["cold"],
+      "ephemeral": false
+    }
+  ]
+}
