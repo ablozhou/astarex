@@ -19,20 +19,22 @@ import (
 
 // S3Config configures an S3-compatible ChunkStoreSPI & RootStore.
 type S3Config struct {
-	Endpoint  string // e.g. "https://<account>.r2.cloudflarestorage.com/ax-hot"
-	Region    string // e.g. "auto" or "us-west-2"
-	AccessKey string
-	SecretKey string
-	HTTPClient *http.Client
+	SessionToken string
+	Endpoint     string // e.g. "https://<account>.r2.cloudflarestorage.com/ax-hot"
+	Region       string // e.g. "auto" or "us-west-2"
+	AccessKey    string
+	SecretKey    string
+	HTTPClient   *http.Client
 }
 
 // S3Adapter implements RootStore and PrefixLister over S3-compatible HTTP endpoints.
 type S3Adapter struct {
-	baseURL   *url.URL
-	region    string
-	accessKey string
-	secretKey string
-	client    *http.Client
+	sessionToken string
+	baseURL      *url.URL
+	region       string
+	accessKey    string
+	secretKey    string
+	client       *http.Client
 }
 
 // NewS3Adapter creates a new S3Adapter.
@@ -49,12 +51,21 @@ func NewS3Adapter(cfg S3Config) (*S3Adapter, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
+	if (cfg.AccessKey == "") != (cfg.SecretKey == "") || cfg.SessionToken != "" && cfg.AccessKey == "" {
+		return nil, fmt.Errorf("store/s3: incomplete credentials")
+	}
+	if cfg.SessionToken != "" && u.Scheme != "https" && u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" {
+		return nil, fmt.Errorf("store/s3: session credentials require HTTPS")
+	}
+	safeClient := *client
+	safeClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &S3Adapter{
-		baseURL:   u,
-		region:    region,
-		accessKey: cfg.AccessKey,
-		secretKey: cfg.SecretKey,
-		client:    client,
+		sessionToken: cfg.SessionToken,
+		baseURL:      u,
+		region:       region,
+		accessKey:    cfg.AccessKey,
+		secretKey:    cfg.SecretKey,
+		client:       &safeClient,
 	}, nil
 }
 
@@ -74,8 +85,11 @@ func (s *S3Adapter) PutIfAbsent(ctx context.Context, key string, r io.Reader, si
 }
 
 func (s *S3Adapter) PutIfMatch(ctx context.Context, key string, expectedETag string, r io.Reader, size int64) (string, error) {
+	if expectedETag == "" || strings.ContainsAny(expectedETag, "\"\r\n") {
+		return "", fmt.Errorf("store/s3: invalid ETag")
+	}
 	return s.putWithHeaders(ctx, key, r, map[string]string{
-		"If-Match": expectedETag,
+		"If-Match": "\"" + expectedETag + "\"",
 	})
 }
 
@@ -110,6 +124,9 @@ func (s *S3Adapter) putWithHeaders(ctx context.Context, key string, r io.Reader,
 		}
 		return "", ErrPreconditionFailed
 	case http.StatusConflict:
+		if extra["If-Match"] != "" {
+			return "", ErrPreconditionFailed
+		}
 		return "", ErrAlreadyExists
 	default:
 		return "", fmt.Errorf("store/s3: PUT %s failed with status %d", key, resp.StatusCode)
@@ -144,7 +161,7 @@ func (s *S3Adapter) GetChunk(ctx context.Context, key string) (io.ReadCloser, Ch
 }
 
 func (s *S3Adapter) GetRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
-	if offset < 0 || length <= 0 {
+	if offset < 0 || length <= 0 || offset > (1<<63-1)-(length-1) {
 		return nil, fmt.Errorf("store/s3: invalid range offset=%d length=%d", offset, length)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.objectURL(key), nil)
@@ -162,9 +179,16 @@ func (s *S3Adapter) GetRange(ctx context.Context, key string, offset, length int
 		resp.Body.Close()
 		return nil, ErrNotFound
 	}
-	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusPartialContent {
 		resp.Body.Close()
 		return nil, fmt.Errorf("store/s3: GET range %s status %d", key, resp.StatusCode)
+	}
+	expected := fmt.Sprintf("bytes %d-%d/", offset, offset+length-1)
+	total, ok := strings.CutPrefix(resp.Header.Get("Content-Range"), expected)
+	n, parseErr := strconv.ParseInt(total, 10, 64)
+	if !ok || parseErr != nil || n <= offset+length-1 || (resp.ContentLength >= 0 && resp.ContentLength != length) {
+		resp.Body.Close()
+		return nil, fmt.Errorf("store/s3: invalid range response for %s", key)
 	}
 	return resp.Body, nil
 }
@@ -233,6 +257,7 @@ func (s *S3Adapter) ListPrefix(ctx context.Context, prefix string) ([]string, er
 	cleanPref := strings.TrimPrefix(prefix, "/")
 	var keys []string
 	token := ""
+	seen := make(map[string]bool)
 	for {
 		q := url.Values{}
 		q.Set("list-type", "2")
@@ -240,7 +265,7 @@ func (s *S3Adapter) ListPrefix(ctx context.Context, prefix string) ([]string, er
 		if token != "" {
 			q.Set("continuation-token", token)
 		}
-		listURL := s.baseURL.String() + "/?" + q.Encode()
+		listURL := s.baseURL.String() + "?" + strings.ReplaceAll(q.Encode(), "+", "%20")
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
 		if err != nil {
 			return nil, err
@@ -267,9 +292,13 @@ func (s *S3Adapter) ListPrefix(ctx context.Context, prefix string) ([]string, er
 		for _, c := range res.Contents {
 			keys = append(keys, c.Key)
 		}
-		if !res.IsTruncated || res.NextContinuationToken == "" {
+		if !res.IsTruncated {
 			break
 		}
+		if res.NextContinuationToken == "" || seen[res.NextContinuationToken] {
+			return nil, fmt.Errorf("store/s3: invalid continuation token")
+		}
+		seen[res.NextContinuationToken] = true
 		token = res.NextContinuationToken
 	}
 	sort.Strings(keys)
@@ -293,11 +322,16 @@ func (s *S3Adapter) signRequest(req *http.Request, payload []byte) {
 	canonicalHeaders := fmt.Sprintf("host:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n",
 		req.URL.Host, payloadHash, amzDate)
 
+	if s.sessionToken != "" {
+		req.Header.Set("X-Amz-Security-Token", s.sessionToken)
+		signedHeaders += ";x-amz-security-token"
+		canonicalHeaders += "x-amz-security-token:" + s.sessionToken + "\n"
+	}
 	canonicalURI := req.URL.EscapedPath()
 	if canonicalURI == "" {
 		canonicalURI = "/"
 	}
-	canonicalQuery := req.URL.Query().Encode()
+	canonicalQuery := strings.ReplaceAll(req.URL.Query().Encode(), "+", "%20")
 	canonicalReq := strings.Join([]string{
 		req.Method,
 		canonicalURI,

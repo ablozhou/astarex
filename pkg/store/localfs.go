@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/zeebo/blake3"
 )
@@ -19,23 +19,31 @@ import (
 // LocalFSAdapter implements RootStore and PrefixLister on a local or mounted filesystem.
 type LocalFSAdapter struct {
 	rootDir string
-	casMu   *sync.Mutex
 }
 
-var (
-	dirMuRegistryMu sync.Mutex
-	dirMuRegistry   = make(map[string]*sync.Mutex)
-)
-
-func getDirMutex(absDir string) *sync.Mutex {
-	dirMuRegistryMu.Lock()
-	defer dirMuRegistryMu.Unlock()
-	m, ok := dirMuRegistry[absDir]
-	if !ok {
-		m = &sync.Mutex{}
-		dirMuRegistry[absDir] = m
+// The lock file must stay in place. Closing its handle releases the OS lock,
+// including on process exit. All writers to this pool must use this protocol.
+func (l *LocalFSAdapter) lockCAS(ctx context.Context) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(l.rootDir, ".ax-cas.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
 	}
-	return m
+	for {
+		ok, err := tryLock(f)
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		if ok {
+			return f, nil
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // NewLocalFSAdapter creates a LocalFSAdapter rooted at rootDir.
@@ -47,12 +55,12 @@ func NewLocalFSAdapter(rootDir string) (*LocalFSAdapter, error) {
 	if err := os.MkdirAll(abs, 0o755); err != nil {
 		return nil, err
 	}
-	return &LocalFSAdapter{rootDir: abs, casMu: getDirMutex(abs)}, nil
+	return &LocalFSAdapter{rootDir: abs}, nil
 }
 
 func (l *LocalFSAdapter) keyPath(key string) (string, error) {
 	cleaned := filepath.Clean(filepath.FromSlash(strings.TrimPrefix(key, "/")))
-	if cleaned == "." || strings.HasPrefix(cleaned, "..") {
+	if strings.EqualFold(cleaned, ".ax-cas.lock") || cleaned == "." || strings.HasPrefix(cleaned, "..") {
 		return "", fmt.Errorf("store: invalid key %q", key)
 	}
 	full := filepath.Join(l.rootDir, cleaned)
@@ -99,8 +107,11 @@ func (l *LocalFSAdapter) PutIfAbsent(ctx context.Context, key string, r io.Reade
 		return "", err
 	}
 
-	l.casMu.Lock()
-	defer l.casMu.Unlock()
+	lock, err := l.lockCAS(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
 
 	if _, err := os.Stat(p); err == nil {
 		return "", ErrAlreadyExists
@@ -127,8 +138,11 @@ func (l *LocalFSAdapter) PutIfMatch(ctx context.Context, key string, expectedETa
 		return "", err
 	}
 
-	l.casMu.Lock()
-	defer l.casMu.Unlock()
+	lock, err := l.lockCAS(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
 
 	existing, err := os.ReadFile(p)
 	if err != nil {
@@ -293,7 +307,7 @@ func (l *LocalFSAdapter) ListPrefix(ctx context.Context, prefix string) ([]strin
 		if d.IsDir() {
 			return nil
 		}
-		if strings.HasPrefix(d.Name(), ".ax-tmp-") {
+		if d.Name() == ".ax-cas.lock" || strings.HasPrefix(d.Name(), ".ax-tmp-") {
 			return nil
 		}
 		rel, err := filepath.Rel(l.rootDir, p)

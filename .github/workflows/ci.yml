@@ -1,0 +1,42 @@
+name: Go
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Verify sources and dependencies
+        shell: bash
+        run: |
+          set -eu
+          git ls-files --error-unmatch cmd/ax/main.go
+          test -z "$(gofmt -l cmd pkg)"
+          go mod verify
+          go vet ./...
+      - run: go test -count=1 ./...
+      - if: runner.os == 'Linux'
+        run: go test -race ./...
+      - name: Smoke test the quick start
+        shell: bash
+        run: |
+          set -eu
+          go build -o ax.exe ./cmd/ax
+          export ASTAREX_HOME="$(mktemp -d)"
+          ./ax.exe init --user andy --domain local
+          echo "Hello Astarex" > expected
+          ./ax.exe put - ax:///docs/hello.txt < expected
+          ./ax.exe ls ax:///docs/
+          ./ax.exe locate ax:///docs/hello.txt
+          ./ax.exe get ax:///docs/hello.txt > actual
+          cmp expected actual
+          if ./ax.exe init; then exit 1; fi
+          ./ax.exe get ax:///docs/hello.txt > actual
+          cmp expected actual

@@ -2,6 +2,7 @@ package starmap
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,228 +24,308 @@ type Discovery struct {
 	BaseDir    string // e.g. ~/.astarex
 	HTTPClient *http.Client
 
-	mu       sync.RWMutex
-	byDomain map[string]map[int]*StarMap // domain -> version -> StarMap
-	latest   map[string]int              // domain -> latest version
+	// TrustedKeys optionally pins each origin before first contact.
+	TrustedKeys map[string]string
+	mu          sync.Mutex
 }
 
-// NewDiscovery creates a Discovery client backed by baseDir for local state and cache.
 func NewDiscovery(baseDir string) *Discovery {
-	return &Discovery{
-		BaseDir: baseDir,
-		HTTPClient: &http.Client{
-			Timeout: 10 * time.Second,
-		},
-		byDomain: make(map[string]map[int]*StarMap),
-		latest:   make(map[string]int),
-	}
+	return &Discovery{BaseDir: baseDir, HTTPClient: &http.Client{Timeout: 10 * time.Second}}
 }
 
-// SaveLocal persists a StarMap and its versioned snapshot starmaps/<version>.json under BaseDir.
-func (d *Discovery) SaveLocal(sm *StarMap) error {
-	if err := sm.Verify(); err != nil {
-		return err
+func Origin(domain string, port int) string {
+	domain = strings.ToLower(domain)
+	if port == 0 {
+		return domain
 	}
-	data, err := json.MarshalIndent(sm, "", "  ")
+	return net.JoinHostPort(domain, strconv.Itoa(port))
+}
+
+func ValidDomain(domain string) bool {
+	if net.ParseIP(domain) != nil {
+		return true
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return len(domain) <= 253
+}
+
+func (d *Discovery) dir(domain string, port int) (string, error) {
+	if !ValidDomain(domain) || port < 0 || port > 65535 {
+		return "", errors.New("starmap: invalid origin")
+	}
+	if domain == "local" && port == 0 {
+		return d.BaseDir, nil
+	}
+	if port != 0 || strings.Contains(domain, ":") {
+		return filepath.Join(d.BaseDir, "origins", hex.EncodeToString([]byte(Origin(domain, port)))), nil
+	}
+	return filepath.Join(d.BaseDir, "domains", domain), nil
+}
+
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
+	dir := filepath.Dir(path)
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".ax-tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
+}
 
-	domainDir := d.domainDir(sm.Domain)
-	if err := os.MkdirAll(filepath.Join(domainDir, "starmaps"), 0o755); err != nil {
-		return err
+func validate(sm *StarMap, domain string, version int, pin string) error {
+	if sm.Domain != domain || sm.Version < 1 || version != 0 && sm.Version != version || pin != "" && sm.PublicKey != pin {
+		return ErrInvalidSignature
 	}
-	if err := os.WriteFile(filepath.Join(domainDir, "starmap.json"), data, 0o644); err != nil {
-		return err
+	seen := map[string]bool{}
+	for _, p := range sm.Pools {
+		if p.ID == "" || seen[p.ID] || strings.ContainsAny(p.ID, "/\\") {
+			return errors.New("starmap: invalid or duplicate pool ID")
+		}
+		seen[p.ID] = true
 	}
-	verPath := filepath.Join(domainDir, "starmaps", fmt.Sprintf("%d.json", sm.Version))
-	if err := os.WriteFile(verPath, data, 0o644); err != nil {
-		return err
+	return sm.Verify()
+}
+func loadMap(file, domain string, port, version int, pin string) (*StarMap, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
 	}
+	var sm StarMap
+	if err = json.Unmarshal(b, &sm); err != nil {
+		return nil, err
+	}
+	sm.Port = port
+	if err = validate(&sm, domain, version, pin); err != nil {
+		return nil, err
+	}
+	return &sm, nil
+}
 
-	d.cacheStarMap(sm)
+func (d *Discovery) SaveLocal(sm *StarMap) error { return d.save(sm, true) }
+
+func (d *Discovery) save(sm *StarMap, current bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	dir, err := d.dir(sm.Domain, sm.Port)
+	if err != nil {
+		return err
+	}
+	pin := d.TrustedKeys[Origin(sm.Domain, sm.Port)]
+	if err = validate(sm, sm.Domain, sm.Version, pin); err != nil {
+		return err
+	}
+	tip := filepath.Join(dir, "starmap.json")
+	old, err := loadMap(tip, sm.Domain, sm.Port, 0, pin)
+	if err == nil {
+		if old.PublicKey != sm.PublicKey || current && old.Version > sm.Version || old.Version == sm.Version && old.Signature != sm.Signature {
+			return ErrInvalidSignature
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	hist := filepath.Join(dir, "starmaps", strconv.Itoa(sm.Version)+".json")
+	if saved, err := loadMap(hist, sm.Domain, sm.Port, sm.Version, sm.PublicKey); err == nil {
+		if saved.Signature != sm.Signature {
+			return ErrInvalidSignature
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	} else if err = writeJSON(hist, sm); err != nil {
+		return err
+	}
+	if current {
+		return writeJSON(tip, sm)
+	}
 	return nil
 }
 
-// SaveAccountRecord writes a signed AccountRecord to accounts/<user_hash>.json relative to the domain dir.
-func (d *Discovery) SaveAccountRecord(domain string, rec *AccountRecord) error {
-	data, err := json.MarshalIndent(rec, "", "  ")
+// CreateAccountRecord reserves a new local account without changing an existing one.
+func (d *Discovery) CreateAccountRecord(domain string, rec *AccountRecord) error {
+	dir, err := d.dir(strings.ToLower(domain), 0)
 	if err != nil {
 		return err
 	}
-	accDir := filepath.Join(d.domainDir(domain), "accounts")
-	if err := os.MkdirAll(accDir, 0o755); err != nil {
+	if !validHash(rec.UserHash) {
+		return ErrInvalidSignature
+	}
+	target := filepath.Join(dir, "accounts", rec.UserHash+".json")
+	if err = os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(accDir, rec.UserHash+".json"), data, 0o644)
+	b, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = rec.Verify(d.TrustedKeys[Origin(domain, 0)]); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
 }
 
-// LoadAccountRecord loads and verifies an AccountRecord for (domain, userHash).
-func (d *Discovery) LoadAccountRecord(ctx context.Context, domain string, port int, userHash string, expectedPubKey string) (*AccountRecord, error) {
-	localPath := filepath.Join(d.domainDir(domain), "accounts", userHash+".json")
-	if b, err := os.ReadFile(localPath); err == nil {
-		var rec AccountRecord
-		if err := json.Unmarshal(b, &rec); err != nil {
-			return nil, err
-		}
-		if err := rec.Verify(expectedPubKey); err != nil {
-			return nil, err
-		}
-		return &rec, nil
+func (d *Discovery) SaveAccountRecord(domain string, rec *AccountRecord) error {
+	return d.saveRecord(strings.ToLower(domain), 0, rec)
+}
+func validHash(h string) bool {
+	_, err := hex.DecodeString(h)
+	return len(h) == 64 && err == nil
+}
+func (d *Discovery) saveRecord(domain string, port int, rec *AccountRecord) error {
+	dir, err := d.dir(domain, port)
+	if err != nil {
+		return err
 	}
-
-	if domain == "local" {
-		return nil, fmt.Errorf("%w: account %s", ErrNotFound, userHash)
+	if !validHash(rec.UserHash) || rec.Epoch < 1 || rec.HomePoolID == "" {
+		return ErrInvalidSignature
 	}
+	if err = rec.Verify(d.TrustedKeys[Origin(domain, port)]); err != nil {
+		return err
+	}
+	return writeJSON(filepath.Join(dir, "accounts", rec.UserHash+".json"), rec)
+}
 
-	baseURL := domainBaseURL(domain, port)
-	url := fmt.Sprintf("%s/.well-known/astarex/accounts/%s.json", baseURL, userHash)
-	b, err := d.fetchURL(ctx, url)
+func (d *Discovery) LoadAccountRecord(ctx context.Context, domain string, port int, userHash, expectedPubKey string) (*AccountRecord, error) {
+	domain = strings.ToLower(domain)
+	dir, err := d.dir(domain, port)
+	if err != nil {
+		return nil, err
+	}
+	if !validHash(userHash) || expectedPubKey == "" {
+		return nil, ErrInvalidSignature
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "accounts", userHash+".json"))
+	remote := os.IsNotExist(err)
+	if remote {
+		if domain == "local" {
+			return nil, ErrNotFound
+		}
+		b, err = d.fetchURL(ctx, domainBaseURL(domain, port)+"/.well-known/astarex/accounts/"+userHash+".json")
+	}
 	if err != nil {
 		return nil, err
 	}
 	var rec AccountRecord
-	if err := json.Unmarshal(b, &rec); err != nil {
+	if err = json.Unmarshal(b, &rec); err != nil {
 		return nil, err
 	}
-	if err := rec.Verify(expectedPubKey); err != nil {
+	if rec.UserHash != userHash || rec.Epoch < 1 || rec.HomePoolID == "" || rec.StarMapVersion < 1 {
+		return nil, ErrInvalidSignature
+	}
+	if err = rec.Verify(expectedPubKey); err != nil {
 		return nil, err
 	}
-	_ = d.SaveAccountRecord(domain, &rec)
+	if remote {
+		if err = d.saveRecord(domain, port, &rec); err != nil {
+			return nil, err
+		}
+	}
 	return &rec, nil
 }
 
-// Resolve returns the latest StarMap for domain, using local files or .well-known / DNS TXT discovery.
 func (d *Discovery) Resolve(ctx context.Context, domain string, port int) (*StarMap, error) {
-	domain = strings.ToLower(domain)
-
-	d.mu.RLock()
-	if v, ok := d.latest[domain]; ok {
-		if sm := d.byDomain[domain][v]; sm != nil {
-			d.mu.RUnlock()
-			return sm, nil
-		}
+	return d.resolve(ctx, strings.ToLower(domain), port, 0)
+}
+func (d *Discovery) ResolveVersion(ctx context.Context, domain string, port, version int) (*StarMap, error) {
+	if version < 1 {
+		return nil, ErrNotFound
 	}
-	d.mu.RUnlock()
+	return d.resolve(ctx, strings.ToLower(domain), port, version)
+}
 
-	// Try local file first (for local mode or cached domain)
-	localPath := filepath.Join(d.domainDir(domain), "starmap.json")
-	if b, err := os.ReadFile(localPath); err == nil {
-		var sm StarMap
-		if err := json.Unmarshal(b, &sm); err == nil {
-			if err := sm.Verify(); err == nil {
-				d.cacheStarMap(&sm)
-				return &sm, nil
-			}
-		}
-	}
-
-	if domain == "local" {
-		return nil, fmt.Errorf("%w: local starmap at %s", ErrNotFound, localPath)
-	}
-
-	// 1. Primary discovery: HTTPS .well-known/starmap.json
-	baseURL := domainBaseURL(domain, port)
-	var expectedPub string
-	mapURL := baseURL + "/.well-known/starmap.json"
-
-	b, err := d.fetchURL(ctx, mapURL)
+func (d *Discovery) resolve(ctx context.Context, domain string, port, version int) (*StarMap, error) {
+	dir, err := d.dir(domain, port)
 	if err != nil {
-		// 2. Fallback discovery: DNS TXT _astarex.<domain>
-		txtPub, txtURL, txtErr := lookupDNSTXT(ctx, domain)
-		if txtErr != nil {
-			return nil, fmt.Errorf("starmap discovery failed for %s: http=%v, dns=%v", domain, err, txtErr)
-		}
-		expectedPub = txtPub
-		if txtURL != "" {
-			b, err = d.fetchURL(ctx, txtURL)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	var sm StarMap
-	if err := json.Unmarshal(b, &sm); err != nil {
 		return nil, err
 	}
-	if expectedPub != "" && sm.PublicKey != expectedPub {
-		return nil, fmt.Errorf("%w: DNS TXT public key mismatch", ErrInvalidSignature)
+	pin := d.TrustedKeys[Origin(domain, port)]
+	file := filepath.Join(dir, "starmap.json")
+	suffix := "/.well-known/starmap.json"
+	if version > 0 {
+		latest, err := d.Resolve(ctx, domain, port)
+		if err != nil {
+			return nil, err
+		}
+		if version == latest.Version {
+			return latest, nil
+		}
+		pin = latest.PublicKey
+		file = filepath.Join(dir, "starmaps", strconv.Itoa(version)+".json")
+		suffix = fmt.Sprintf("/.well-known/starmaps/%d.json", version)
 	}
-	if err := sm.Verify(); err != nil {
+	sm, err := loadMap(file, domain, port, version, pin)
+	if !os.IsNotExist(err) {
+		return sm, err
+	}
+	if domain == "local" {
+		return nil, ErrNotFound
+	}
+	b, err := d.fetchURL(ctx, domainBaseURL(domain, port)+suffix)
+	if err != nil && version == 0 && port == 0 {
+		pub, url, e := lookupDNSTXT(ctx, domain)
+		if e != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(url, "https://") || pub == "" || pub == "ed25519:" || pin != "" && pin != pub {
+			return nil, ErrInvalidSignature
+		}
+		pin = pub
+		b, err = d.fetchURL(ctx, url)
+	}
+	if err != nil {
 		return nil, err
 	}
-
-	_ = d.SaveLocal(&sm)
-	return &sm, nil
-}
-
-// ResolveVersion returns a specific historical StarMap version for domain.
-func (d *Discovery) ResolveVersion(ctx context.Context, domain string, port int, version int) (*StarMap, error) {
-	domain = strings.ToLower(domain)
-
-	d.mu.RLock()
-	if vers, ok := d.byDomain[domain]; ok {
-		if sm, ok := vers[version]; ok {
-			d.mu.RUnlock()
-			return sm, nil
+	sm = &StarMap{Port: port}
+	if err = json.Unmarshal(b, sm); err != nil {
+		return nil, err
+	}
+	if err = validate(sm, domain, version, pin); err != nil {
+		return nil, err
+	}
+	for _, p := range sm.Pools {
+		if p.Adapter == "localfs" {
+			return nil, errors.New("starmap: remote discovery cannot configure local files")
 		}
 	}
-	d.mu.RUnlock()
-
-	verPath := filepath.Join(d.domainDir(domain), "starmaps", fmt.Sprintf("%d.json", version))
-	if b, err := os.ReadFile(verPath); err == nil {
-		var sm StarMap
-		if err := json.Unmarshal(b, &sm); err != nil {
-			return nil, err
-		}
-		if err := sm.Verify(); err != nil {
-			return nil, err
-		}
-		d.cacheStarMap(&sm)
-		return &sm, nil
+	if err = d.save(sm, version == 0); err != nil {
+		return nil, err
 	}
-
-	// Try resolving latest and see if it matches or fetch versioned starmap over HTTP.
-	if domain != "local" {
-		url := fmt.Sprintf("%s/.well-known/starmaps/%d.json", domainBaseURL(domain, port), version)
-		if b, err := d.fetchURL(ctx, url); err == nil {
-			var sm StarMap
-			if err := json.Unmarshal(b, &sm); err == nil {
-				if err := sm.Verify(); err == nil {
-					_ = d.SaveLocal(&sm)
-					return &sm, nil
-				}
-			}
-		}
-	}
-
-	latest, err := d.Resolve(ctx, domain, port)
-	if err == nil && latest.Version == version {
-		return latest, nil
-	}
-
-	return nil, fmt.Errorf("%w: %s version %d", ErrNotFound, domain, version)
-}
-
-func (d *Discovery) domainDir(domain string) string {
-	if domain == "" || domain == "local" {
-		return d.BaseDir
-	}
-	return filepath.Join(d.BaseDir, "domains", strings.ToLower(domain))
-}
-
-func (d *Discovery) cacheStarMap(sm *StarMap) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	dom := strings.ToLower(sm.Domain)
-	if d.byDomain[dom] == nil {
-		d.byDomain[dom] = make(map[int]*StarMap)
-	}
-	d.byDomain[dom][sm.Version] = sm
-	if sm.Version >= d.latest[dom] {
-		d.latest[dom] = sm.Version
-	}
+	return sm, nil
 }
 
 func (d *Discovery) fetchURL(ctx context.Context, url string) ([]byte, error) {
@@ -269,7 +350,10 @@ func domainBaseURL(domain string, port int) string {
 		scheme = "http"
 	}
 	if port > 0 {
-		return fmt.Sprintf("%s://%s:%d", scheme, domain, port)
+		return scheme + "://" + Origin(domain, port)
+	}
+	if strings.Contains(domain, ":") {
+		domain = "[" + domain + "]"
 	}
 	return fmt.Sprintf("%s://%s", scheme, domain)
 }

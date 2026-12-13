@@ -181,6 +181,10 @@ authority   = [ userinfo "@" ] host [ ":" port ]
 
 ### 3.2 分片用户索引与单主强一致 CAS
 
+**当前格式。** 新账号的签名 `AccountRecord` 包含 `metadata_format=AXM1`。`root.json` 和恢复记录路径保留 `.json` 后缀，实际分别保存 AXM1 和 AXR1 二进制密文。新账号根、提交、清单、页均加密，元数据 CID 基于密文计算，存储端仍按 ETag 条件写。新账号文件正文默认不加密，除空文件外，明文小文件进入 Pack。`vault` 的副本要求和正文加密独立。旧账号继续使用原索引格式。见[密钥、元数据与云授权](KEYS_CN.md)。
+
+本节的异步冷备、迁主和物理回收是目标设计。当前 LocalFS 依赖同一主机上支持文件锁和原子替换的文件系统，所有写入进程必须使用新版加锁协议。不要将未经验证的共享挂载作为多写主池。
+
 为支撑单用户数百万小文件且不拖垮手机内存与流量：
 * **数据结构**：采用**分片 Merkle Prolly Tree（内容寻址 B-Tree）**，按路径前缀拆分为 `256KB–1MB` 的不可变索引页，每一页本身作为普通 Chunk 存入底层存储。
 * **账号主池**：开户时选定一个 `index` 池，通过 HTTP 路径 `/.well-known/astarex/accounts/<user_hash>.json` 发布域签名记录 `{user_hash, home_pool_id, epoch, starmap_version, recovery_pool_ids}`，本地记录位于域目录下的 `accounts/<user_hash>.json`。`user_hash` 取域内规范账号名 UTF-8 字节的 BLAKE3 小写十六进制值。新设备先读该记录，再访问主池的 `index/<user_hash>/root.json`。仅开户流程可初始化根；正常访问时根缺失或不可达即暂停写入。
@@ -315,6 +319,8 @@ type Client interface {
 ```
 
 ### 4.4 内置 MCP Resource & Tool 协议面
+
+当前仅注册工具。可信宿主按账号绑定根签发者和最终受众。HTTP 每次工具调用独立验证，禁止复用 stdio 默认令牌。
 通过 `ax mcp serve`（支持 `stdio` 或 Streamable HTTP）向任意 AI Agent 暴露标准工具：
 * `ax_read(uri, offset?, length?)` — 每次校验任务有效期、读取权限与规范化 URI。内联和 Pack 文件均按逻辑文件边界返回指定范围。
 * `ax_write(uri, content)` — 自动匹配 `policy.yaml` 策略的写入与更新。

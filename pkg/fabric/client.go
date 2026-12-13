@@ -24,11 +24,13 @@ import (
 
 var (
 	ErrNotFound     = errors.New("fabric: path not found")
+	ErrNotDirectory = errors.New("fabric: path is not a directory")
 	ErrIsDirectory  = errors.New("fabric: path is a directory")
 	ErrCrossAccount = errors.New("fabric: PutBatch requires all files to belong to the same account")
 )
 
 type StatInfo struct {
+	Encryption     *data.CipherInfo `json:"Encryption,omitempty"`
 	URI            string
 	Size           int64
 	IsDir          bool
@@ -36,6 +38,17 @@ type StatInfo struct {
 	Encrypted      bool
 	StarMapVersion int
 	ModTimeUnix    int64
+}
+
+func cipherInfo(e index.Entry) *data.CipherInfo {
+	if !e.Encrypted {
+		return nil
+	}
+	if e.Encryption == nil {
+		return &data.CipherInfo{Algorithm: "AES-256-GCM", KeyID: "legacy-master"}
+	}
+	info := e.Encryption.CipherInfo
+	return &info
 }
 
 type BatchFile struct {
@@ -58,8 +71,10 @@ type Client interface {
 
 // PoolCredential holds optional S3 credentials for a pool ID.
 type PoolCredential struct {
-	AccessKey string
-	SecretKey string
+	Endpoint     string // Optional exact origin and bucket pin, including for historical maps.
+	SessionToken string
+	AccessKey    string
+	SecretKey    string
 }
 
 // Options configures a FabricClient.
@@ -74,32 +89,30 @@ type Options struct {
 
 // FabricClient implements Client over Orbit, StarMap, Prolly Index, and ChunkStoreSPI.
 type FabricClient struct {
-	opts     Options
-	router   *orbit.HRWRouter
-	mu       sync.RWMutex
-	stores   map[string]store.ChunkStoreSPI
-	managers map[string]*index.Manager // "domain/userHash" -> Manager
+	opts        Options
+	configErr   error
+	useDefaults bool
+	router      *orbit.HRWRouter
+	mu          sync.RWMutex
+	stores      map[string]store.ChunkStoreSPI
+	managers    map[string]*index.Manager // "domain/userHash" -> Manager
 }
 
 func NewClient(opts Options) *FabricClient {
+	useDefaults := opts.Policy == nil
 	if opts.Policy == nil {
 		opts.Policy = policy.DefaultEngine()
 	}
 	if opts.Discovery == nil {
 		opts.Discovery = starmap.NewDiscovery(".astarex")
 	}
-	if len(opts.EncryptionKey) == 0 {
-		// Deterministic dev fallback key if none provided; production callers pass a 32-byte key.
-		opts.EncryptionKey = make([]byte, 32)
-		copy(opts.EncryptionKey, "astarex-default-dev-key-32bytes!")
-	}
+	validated, configErr := opts.Policy.Validated()
+	opts.Policy = validated
+	opts.EncryptionKey = bytes.Clone(opts.EncryptionKey)
 	c := &FabricClient{
-		opts:     opts,
+		opts: opts, configErr: configErr, useDefaults: useDefaults,
 		stores:   make(map[string]store.ChunkStoreSPI),
 		managers: make(map[string]*index.Manager),
-	}
-	for k, v := range opts.PoolOverrides {
-		c.stores[k] = v
 	}
 	c.router = orbit.NewRouter(func(u string) (*orbit.LocationHint, error) {
 		return c.Locate(context.Background(), u)
@@ -109,6 +122,15 @@ func NewClient(opts Options) *FabricClient {
 
 // InitAccount bootstraps a new account on the domain: selects/records home_pool_id, signs AccountRecord, and initializes root.json.
 func (c *FabricClient) InitAccount(ctx context.Context, domain string, account string, domainPriv ed25519.PrivateKey, homePoolID string, recoveryPoolIDs []string) (*starmap.AccountRecord, error) {
+	if c.configErr != nil {
+		return nil, c.configErr
+	}
+	if len(c.opts.EncryptionKey) != 32 {
+		return nil, errors.New("fabric: new accounts require a 32-byte metadata key")
+	}
+	if len(domainPriv) != ed25519.PrivateKeySize {
+		return nil, errors.New("fabric: invalid signing key")
+	}
 	sm, err := c.opts.Discovery.Resolve(ctx, domain, 0)
 	if err != nil {
 		return nil, err
@@ -125,7 +147,16 @@ func (c *FabricClient) InitAccount(ctx context.Context, domain string, account s
 		homePoolID = pools[0].ID
 	}
 
+	if p, ok := sm.FindPool(homePoolID); !ok || !p.HasRole("index") {
+		return nil, errors.New("fabric: invalid index pool")
+	}
+	for _, id := range recoveryPoolIDs {
+		if _, ok := sm.FindPool(id); !ok || id == homePoolID {
+			return nil, errors.New("fabric: invalid recovery pool")
+		}
+	}
 	rec := &starmap.AccountRecord{
+		MetadataFormat:  index.MetadataFormat,
 		UserHash:        userHash,
 		HomePoolID:      homePoolID,
 		Epoch:           1,
@@ -135,7 +166,10 @@ func (c *FabricClient) InitAccount(ctx context.Context, domain string, account s
 	if err := rec.Sign(domainPriv); err != nil {
 		return nil, err
 	}
-	if err := c.opts.Discovery.SaveAccountRecord(domain, rec); err != nil {
+	if err := rec.Verify(sm.PublicKey); err != nil {
+		return nil, err
+	}
+	if err := c.opts.Discovery.CreateAccountRecord(domain, rec); err != nil {
 		return nil, err
 	}
 
@@ -149,9 +183,22 @@ func (c *FabricClient) InitAccount(ctx context.Context, domain string, account s
 	return rec, nil
 }
 
-func (c *FabricClient) resolveStore(pool starmap.Pool) (store.ChunkStoreSPI, error) {
+func (c *FabricClient) resolveStore(sm *starmap.StarMap, pool starmap.Pool) (store.ChunkStoreSPI, error) {
+	origin := starmap.Origin(sm.Domain, sm.Port)
+	binding := origin + "/" + pool.ID
+	def := strings.ToLower(c.opts.URIConfig.DefaultDomain)
+	if def == "" {
+		def = "local"
+	}
+	if override := c.opts.PoolOverrides[binding]; override != nil {
+		return override, nil
+	}
+	if origin == def && c.opts.PoolOverrides[pool.ID] != nil {
+		return c.opts.PoolOverrides[pool.ID], nil
+	}
+	cacheKey := binding + "/" + sm.Signature
 	c.mu.RLock()
-	if s, ok := c.stores[pool.ID]; ok {
+	if s, ok := c.stores[cacheKey]; ok {
 		c.mu.RUnlock()
 		return s, nil
 	}
@@ -164,12 +211,18 @@ func (c *FabricClient) resolveStore(pool starmap.Pool) (store.ChunkStoreSPI, err
 		dir := strings.TrimPrefix(pool.Endpoint, "file://")
 		s, err = store.NewLocalFSAdapter(dir)
 	case "s3":
-		cred := c.opts.PoolCredentials[pool.ID]
+		cred, ok := c.opts.PoolCredentials[binding]
+		if !ok && origin == def {
+			cred = c.opts.PoolCredentials[pool.ID]
+		}
+		if cred.Endpoint != "" && cred.Endpoint != pool.Endpoint {
+			return nil, fmt.Errorf("fabric: credential endpoint mismatch for pool %s", pool.ID)
+		}
 		s, err = store.NewS3Adapter(store.S3Config{
 			Endpoint:  pool.Endpoint,
 			Region:    pool.Region,
 			AccessKey: cred.AccessKey,
-			SecretKey: cred.SecretKey,
+			SecretKey: cred.SecretKey, SessionToken: cred.SessionToken,
 		})
 	default:
 		return nil, fmt.Errorf("fabric: unsupported store adapter %q for pool %s", pool.Adapter, pool.ID)
@@ -179,12 +232,15 @@ func (c *FabricClient) resolveStore(pool starmap.Pool) (store.ChunkStoreSPI, err
 	}
 
 	c.mu.Lock()
-	c.stores[pool.ID] = s
+	c.stores[cacheKey] = s
 	c.mu.Unlock()
 	return s, nil
 }
 
 func (c *FabricClient) managerForAddress(ctx context.Context, addr *uri.Address) (*index.Manager, *starmap.StarMap, error) {
+	if c.configErr != nil {
+		return nil, nil, c.configErr
+	}
 	sm, err := c.opts.Discovery.Resolve(ctx, addr.Domain, addr.Port)
 	if err != nil {
 		return nil, nil, err
@@ -203,7 +259,10 @@ func (c *FabricClient) managerForAccount(ctx context.Context, domain string, por
 		return nil, err
 	}
 
-	key := fmt.Sprintf("%s/%s/%d", strings.ToLower(domain), userHash, rec.Epoch)
+	if rec.StarMapVersion > sm.Version {
+		return nil, starmap.ErrInvalidSignature
+	}
+	key := starmap.Origin(domain, port) + "/" + userHash + "/" + rec.Signature + "/" + sm.Signature
 	c.mu.RLock()
 	if m, ok := c.managers[key]; ok {
 		c.mu.RUnlock()
@@ -215,7 +274,7 @@ func (c *FabricClient) managerForAccount(ctx context.Context, domain string, por
 	if !ok {
 		return nil, fmt.Errorf("fabric: home pool %s not found in starmap", rec.HomePoolID)
 	}
-	st, err := c.resolveStore(*pool)
+	st, err := c.resolveStore(sm, *pool)
 	if err != nil {
 		return nil, err
 	}
@@ -230,11 +289,13 @@ func (c *FabricClient) managerForAccount(ctx context.Context, domain string, por
 			// Check historical starmap versions if needed
 			return nil, fmt.Errorf("%w: %s", starmap.ErrPoolNotFound, poolID)
 		}
-		return c.resolveStore(*p)
+		return c.resolveStore(sm, *p)
 	}
 
 	mgr := index.NewManager(userHash, rec.Epoch, rec.HomePoolID, rs, rec.RecoveryPoolIDs, resolver)
 	c.mu.Lock()
+	mgr.DataKey = c.opts.EncryptionKey
+	mgr.MetadataFormat = rec.MetadataFormat
 	c.managers[key] = mgr
 	c.mu.Unlock()
 	return mgr, nil
@@ -256,12 +317,19 @@ func (c *FabricClient) Stat(ctx context.Context, rawURI string) (*StatInfo, erro
 
 	now := time.Now()
 	if e, ok := tree.Entries[addr.Path]; ok && !e.IsExpired(now) {
+		if e.Layout == "directory" {
+			return &StatInfo{URI: addr.String(), IsDir: true, Layout: e.Layout, ModTimeUnix: e.ModTimeUnix, StarMapVersion: e.StarMapVersion}, nil
+		}
+		if strings.HasSuffix(rawURI, "/") {
+			return nil, ErrNotDirectory
+		}
 		return &StatInfo{
 			URI:            addr.String(),
 			Size:           e.Size,
 			IsDir:          false,
 			Layout:         e.Layout,
 			Encrypted:      e.Encrypted,
+			Encryption:     cipherInfo(e),
 			StarMapVersion: e.StarMapVersion,
 			ModTimeUnix:    e.ModTimeUnix,
 		}, nil
@@ -285,13 +353,14 @@ func (c *FabricClient) List(ctx context.Context, rawURI string) ([]StatInfo, err
 	if err != nil {
 		return nil, err
 	}
-	mgr, _, _, tree, err := mgrLoadOrErr(ctx, c, addr)
+	_, _, _, tree, err := mgrLoadOrErr(ctx, c, addr)
 	if err != nil {
 		return nil, err
 	}
-	_ = mgr
-
 	now := time.Now()
+	if e, ok := tree.Entries[addr.Path]; ok && !e.IsExpired(now) && e.Layout != "directory" {
+		return nil, ErrNotDirectory
+	}
 	prefix := addr.Path
 	if prefix != "/" {
 		prefix = strings.TrimSuffix(prefix, "/") + "/"
@@ -306,6 +375,11 @@ func (c *FabricClient) List(ctx context.Context, rawURI string) ([]StatInfo, err
 		}
 		rest := strings.TrimPrefix(e.Path, prefix)
 		if rest == "" {
+			continue
+		}
+		if e.Layout == "directory" && !strings.Contains(rest, "/") {
+			dirs[rest] = true
+			out = append(out, StatInfo{URI: addr.Join(rest).String(), IsDir: true, Layout: e.Layout, ModTimeUnix: e.ModTimeUnix, StarMapVersion: e.StarMapVersion})
 			continue
 		}
 		if slashIdx := strings.IndexByte(rest, '/'); slashIdx >= 0 {
@@ -325,6 +399,7 @@ func (c *FabricClient) List(ctx context.Context, rawURI string) ([]StatInfo, err
 			IsDir:          false,
 			Layout:         e.Layout,
 			Encrypted:      e.Encrypted,
+			Encryption:     cipherInfo(e),
 			StarMapVersion: e.StarMapVersion,
 			ModTimeUnix:    e.ModTimeUnix,
 		})
@@ -352,13 +427,27 @@ func (c *FabricClient) Put(ctx context.Context, rawURI string, r io.Reader, size
 	return c.PutBatch(ctx, []BatchFile{{URI: rawURI, Content: r, Size: size}})
 }
 
+// PutEncrypted encrypts a version. Subsequent overwrites retain encryption.
+func (c *FabricClient) PutEncrypted(ctx context.Context, rawURI string, r io.Reader, size int64) error {
+	return c.putBatch(ctx, []BatchFile{{URI: rawURI, Content: r, Size: size}}, true)
+}
+
 func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
+	return c.putBatch(ctx, files, false)
+}
+
+func (c *FabricClient) putBatch(ctx context.Context, files []BatchFile, encrypt bool) error {
 	if len(files) == 0 {
 		return nil
 	}
 
+	if c.configErr != nil {
+		return c.configErr
+	}
 	var firstAddr *uri.Address
 	parsed := make([]*uri.Address, len(files))
+	paths := make([]string, len(files))
+	seen := make(map[string]bool, len(files))
 	for i, f := range files {
 		addr, err := uri.Parse(f.URI, c.opts.URIConfig)
 		if err != nil {
@@ -366,9 +455,20 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 		}
 		if i == 0 {
 			firstAddr = addr
-		} else if addr.Domain != firstAddr.Domain || addr.CanonicalAccount() != firstAddr.CanonicalAccount() {
+		} else if addr.Domain != firstAddr.Domain || addr.Port != firstAddr.Port || addr.CanonicalAccount() != firstAddr.CanonicalAccount() {
 			return ErrCrossAccount
 		}
+		if (encrypt || c.opts.Policy.Match(addr.Path).IsEncrypted()) && len(c.opts.EncryptionKey) != 32 {
+			return errors.New("fabric: encrypted writes require a 32-byte master key")
+		}
+		if addr.Path == "/" || strings.HasSuffix(f.URI, "/") {
+			return ErrIsDirectory
+		}
+		if seen[addr.Path] {
+			return index.ErrPathConflict
+		}
+		seen[addr.Path] = true
+		paths[i] = addr.Path
 		parsed[i] = addr
 	}
 
@@ -376,19 +476,28 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 	if err != nil {
 		return err
 	}
+	engine := c.opts.Policy
+	if c.useDefaults && mgr.MetadataFormat == index.MetadataFormat {
+		engine = policy.MetadataEngine()
+	}
 	baseRoot, baseETag, _, baseTree, err := mgr.LoadHead(ctx)
 	if err != nil {
 		return err
 	}
 
-	nextTree := baseTree.Clone()
 	now := time.Now()
+	if err = baseTree.ValidatePaths(now, paths); err != nil {
+		return err
+	}
+	nextTree := baseTree.Clone()
 
 	// Group medium files (16KB - 4MB) by (parentDir, policy.GroupKey()) for directory-affine Packs.
 	type packItem struct {
-		addr  *uri.Address
-		rule  policy.Rule
-		plain []byte
+		key      []byte
+		envelope *data.KeyEnvelope
+		addr     *uri.Address
+		rule     policy.Rule
+		plain    []byte
 	}
 	type packGroupKey struct {
 		dir      string
@@ -402,15 +511,28 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 		if err != nil {
 			return err
 		}
-		rule := c.opts.Policy.Match(addr.Path)
+		rule := engine.Match(addr.Path)
+		// Preserve protection across ordinary CLI and agent updates.
+		if encrypt || baseTree.Entries[addr.Path].Encrypted {
+			rule.Encryption = policy.EncryptionE2E
+		}
+		key := c.opts.EncryptionKey
+		var envelope *data.KeyEnvelope
+		if rule.IsEncrypted() && mgr.MetadataFormat == index.MetadataFormat {
+			key, envelope, err = data.NewFileKey(key)
+			if err != nil {
+				return err
+			}
+		}
 		var expiresAt int64
 		if ttl := rule.TTLDuration(); ttl > 0 {
 			expiresAt = now.Add(ttl).Unix()
 		}
 
 		switch {
-		case len(plain) < data.InlineThreshold:
-			enc, comp, digest, err := data.EncodeRecord(plain, path.Base(addr.Path), rule.IsEncrypted(), c.opts.EncryptionKey, []byte(addr.Path))
+		// Plain records must stay outside encrypted pages. Empty files have no payload.
+		case len(plain) < data.InlineThreshold && (mgr.MetadataFormat == "" || rule.IsEncrypted() || len(plain) == 0):
+			enc, comp, digest, err := data.EncodeRecord(plain, path.Base(addr.Path), rule.IsEncrypted(), key, []byte(addr.Path))
 			if err != nil {
 				return err
 			}
@@ -421,6 +543,7 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 				PolicyClass:    rule.Class,
 				PolicyGroup:    rule.GroupKey(),
 				Encrypted:      rule.IsEncrypted(),
+				Encryption:     envelope,
 				Compressed:     comp,
 				StarMapVersion: sm.Version,
 				ModTimeUnix:    now.Unix(),
@@ -431,7 +554,7 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 
 		case len(plain) <= data.LargeFileThreshold:
 			gk := packGroupKey{dir: path.Dir(addr.Path), polGroup: rule.GroupKey()}
-			packGroups[gk] = append(packGroups[gk], packItem{addr: addr, rule: rule, plain: plain})
+			packGroups[gk] = append(packGroups[gk], packItem{key: key, envelope: envelope, addr: addr, rule: rule, plain: plain})
 
 		default:
 			chunks := data.ChunkData(plain, path.Base(addr.Path), data.DefaultChunkSize)
@@ -440,7 +563,7 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 			placementPol := rule.PlacementPolicy()
 
 			for _, ch := range chunks {
-				enc, comp, digest, err := data.EncodeRecord(ch, path.Base(addr.Path), rule.IsEncrypted(), c.opts.EncryptionKey, []byte(addr.Path))
+				enc, comp, digest, err := data.EncodeRecord(ch, path.Base(addr.Path), rule.IsEncrypted(), key, []byte(addr.Path))
 				if err != nil {
 					return err
 				}
@@ -449,7 +572,7 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 				if err != nil {
 					return err
 				}
-				poolIDs, err := c.putChunkToPools(ctx, "chunks/"+strings.TrimPrefix(cid, "b3:"), enc, pools)
+				poolIDs, err := c.putChunkToPools(ctx, sm, "chunks/"+strings.TrimPrefix(cid, "b3:"), enc, pools)
 				if err != nil {
 					return err
 				}
@@ -473,6 +596,7 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 				PolicyClass:    rule.Class,
 				PolicyGroup:    rule.GroupKey(),
 				Encrypted:      rule.IsEncrypted(),
+				Encryption:     envelope,
 				StarMapVersion: sm.Version,
 				ModTimeUnix:    now.Unix(),
 				ExpiresAtUnix:  expiresAt,
@@ -492,10 +616,11 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 
 		pb := data.NewPackBuilder()
 		type pendingEntry struct {
-			addr *uri.Address
-			meta data.PackRecordMeta
-			rule policy.Rule
-			size int64
+			envelope *data.KeyEnvelope
+			addr     *uri.Address
+			meta     data.PackRecordMeta
+			rule     policy.Rule
+			size     int64
 		}
 		var pending []pendingEntry
 
@@ -508,7 +633,7 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 			if err != nil {
 				return err
 			}
-			poolIDs, err := c.putChunkToPools(ctx, "chunks/"+strings.TrimPrefix(packCID, "b3:"), blob, pools)
+			poolIDs, err := c.putChunkToPools(ctx, sm, "chunks/"+strings.TrimPrefix(packCID, "b3:"), blob, pools)
 			if err != nil {
 				return err
 			}
@@ -524,6 +649,7 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 					PolicyClass:    pe.rule.Class,
 					PolicyGroup:    pe.rule.GroupKey(),
 					Encrypted:      pe.meta.Encrypted,
+					Encryption:     pe.envelope,
 					Compressed:     pe.meta.Compressed,
 					StarMapVersion: sm.Version,
 					ModTimeUnix:    now.Unix(),
@@ -543,11 +669,11 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 		}
 
 		for _, it := range items {
-			meta, err := pb.Append(it.plain, path.Base(it.addr.Path), it.rule.IsEncrypted(), c.opts.EncryptionKey, []byte(it.addr.Path))
+			meta, err := pb.Append(it.plain, path.Base(it.addr.Path), it.rule.IsEncrypted(), it.key, []byte(it.addr.Path))
 			if err != nil {
 				return err
 			}
-			pending = append(pending, pendingEntry{addr: it.addr, meta: meta, rule: it.rule, size: int64(len(it.plain))})
+			pending = append(pending, pendingEntry{envelope: it.envelope, addr: it.addr, meta: meta, rule: it.rule, size: int64(len(it.plain))})
 			if pb.Len() >= data.DefaultPackTarget {
 				if err := flushPack(); err != nil {
 					return err
@@ -563,10 +689,10 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 	return err
 }
 
-func (c *FabricClient) putChunkToPools(ctx context.Context, key string, blob []byte, pools []starmap.Pool) ([]string, error) {
+func (c *FabricClient) putChunkToPools(ctx context.Context, sm *starmap.StarMap, key string, blob []byte, pools []starmap.Pool) ([]string, error) {
 	poolIDs := make([]string, 0, len(pools))
 	for _, p := range pools {
-		st, err := c.resolveStore(p)
+		st, err := c.resolveStore(sm, p)
 		if err != nil {
 			return nil, err
 		}
@@ -583,6 +709,9 @@ func (c *FabricClient) Open(ctx context.Context, rawURI string) (io.ReadSeekClos
 	if err != nil {
 		return nil, err
 	}
+	if strings.HasSuffix(rawURI, "/") {
+		return nil, ErrIsDirectory
+	}
 	_, sm, _, tree, err := mgrLoadOrErr(ctx, c, addr)
 	if err != nil {
 		return nil, err
@@ -592,9 +721,19 @@ func (c *FabricClient) Open(ctx context.Context, rawURI string) (io.ReadSeekClos
 		return nil, ErrNotFound
 	}
 
+	return c.openEntry(ctx, sm, e)
+}
+func (c *FabricClient) openEntry(ctx context.Context, sm *starmap.StarMap, e index.Entry) (io.ReadSeekCloser, error) {
+	if e.Layout == "directory" {
+		return nil, ErrIsDirectory
+	}
+	key, err := data.FileKey(c.opts.EncryptionKey, e.Encryption)
+	if err != nil {
+		return nil, err
+	}
 	switch e.Layout {
 	case "inline":
-		plain, err := data.DecodeRecord(e.InlineBytes, e.Compressed, e.Encrypted, c.opts.EncryptionKey, []byte(addr.Path), e.RecordDigest)
+		plain, err := data.DecodeRecord(e.InlineBytes, e.Compressed, e.Encrypted, key, []byte(e.Path), e.RecordDigest)
 		if err != nil {
 			return nil, err
 		}
@@ -604,11 +743,9 @@ func (c *FabricClient) Open(ctx context.Context, rawURI string) (io.ReadSeekClos
 		if e.PackRef == nil {
 			return nil, errors.New("fabric: missing pack_ref")
 		}
-		raw, err := c.getRangeFromPools(ctx, sm, e.StarMapVersion, "chunks/"+strings.TrimPrefix(e.PackRef.CID, "b3:"), e.PackRef.PoolIDs, e.PackRef.Offset, e.PackRef.Length)
-		if err != nil {
-			return nil, err
-		}
-		plain, err := data.DecodeRecord(raw, e.Compressed, e.Encrypted, c.opts.EncryptionKey, []byte(addr.Path), e.RecordDigest)
+		plain, err := c.getRangeFromPools(ctx, sm, e.StarMapVersion, "chunks/"+strings.TrimPrefix(e.PackRef.CID, "b3:"), e.PackRef.PoolIDs, e.PackRef.Offset, e.PackRef.Length, func(raw []byte) ([]byte, error) {
+			return data.DecodeRecord(raw, e.Compressed, e.Encrypted, key, []byte(e.Path), e.RecordDigest)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -616,12 +753,13 @@ func (c *FabricClient) Open(ctx context.Context, rawURI string) (io.ReadSeekClos
 
 	case "striped":
 		return &stripedReader{
-			ctx:    ctx,
-			client: c,
-			sm:     sm,
-			entry:  e,
-			aad:    []byte(addr.Path),
-			cache:  make(map[int][]byte),
+			fileKey: key,
+			ctx:     ctx,
+			client:  c,
+			sm:      sm,
+			entry:   e,
+			aad:     []byte(e.Path),
+			cache:   make(map[int][]byte),
 		}, nil
 
 	default:
@@ -629,23 +767,23 @@ func (c *FabricClient) Open(ctx context.Context, rawURI string) (io.ReadSeekClos
 	}
 }
 
-func (c *FabricClient) getRangeFromPools(ctx context.Context, latestSM *starmap.StarMap, version int, key string, poolIDs []string, offset, length int64) ([]byte, error) {
+func (c *FabricClient) getRangeFromPools(ctx context.Context, latestSM *starmap.StarMap, version int, key string, poolIDs []string, offset, length int64, decode func([]byte) ([]byte, error)) ([]byte, error) {
 	sm := latestSM
 	if version > 0 && latestSM.Version != version {
-		if hist, err := c.opts.Discovery.ResolveVersion(ctx, latestSM.Domain, 0, version); err == nil {
-			sm = hist
+		hist, err := c.opts.Discovery.ResolveVersion(ctx, latestSM.Domain, latestSM.Port, version)
+		if err != nil {
+			return nil, err
 		}
+		sm = hist
 	}
 	var lastErr error
 	for _, pid := range poolIDs {
 		p, ok := sm.FindPool(pid)
 		if !ok {
-			p, ok = latestSM.FindPool(pid)
-			if !ok {
-				continue
-			}
+			lastErr = starmap.ErrPoolNotFound
+			continue
 		}
-		st, err := c.resolveStore(*p)
+		st, err := c.resolveStore(sm, *p)
 		if err != nil {
 			lastErr = err
 			continue
@@ -655,8 +793,14 @@ func (c *FabricClient) getRangeFromPools(ctx context.Context, latestSM *starmap.
 			lastErr = err
 			continue
 		}
-		b, err := io.ReadAll(rc)
+		b, err := io.ReadAll(io.LimitReader(rc, length+1))
 		rc.Close()
+		if err == nil && int64(len(b)) != length {
+			err = index.ErrIntegrity
+		}
+		if err == nil {
+			b, err = decode(b)
+		}
 		if err != nil {
 			lastErr = err
 			continue
@@ -670,6 +814,9 @@ func (c *FabricClient) getRangeFromPools(ctx context.Context, latestSM *starmap.
 }
 
 func (c *FabricClient) Delete(ctx context.Context, rawURI string) error {
+	if strings.HasSuffix(rawURI, "/") {
+		return ErrIsDirectory
+	}
 	addr, err := uri.Parse(rawURI, c.opts.URIConfig)
 	if err != nil {
 		return err
@@ -682,12 +829,14 @@ func (c *FabricClient) Delete(ctx context.Context, rawURI string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := baseTree.Entries[addr.Path]; !ok {
+	if e, ok := baseTree.Entries[addr.Path]; ok && e.Layout == "directory" {
+		return ErrIsDirectory
+	} else if !ok {
 		return ErrNotFound
 	}
 	nextTree := baseTree.Clone()
 	delete(nextTree.Entries, addr.Path)
-	_, _, err = mgr.CommitTree(ctx, baseRoot, baseETag, baseTree, nextTree, sm.Version, "delete "+addr.Path)
+	_, _, err = mgr.CommitTree(ctx, baseRoot, baseETag, baseTree, nextTree, sm.Version, "delete")
 	return err
 }
 
@@ -709,11 +858,16 @@ func (c *FabricClient) Locate(ctx context.Context, rawURI string) (*orbit.Locati
 		return nil, ErrNotFound
 	}
 
+	if e.Layout == "directory" {
+		return nil, ErrIsDirectory
+	}
 	sm := latestSM
 	if e.StarMapVersion > 0 && latestSM.Version != e.StarMapVersion {
-		if hist, err := c.opts.Discovery.ResolveVersion(ctx, addr.Domain, addr.Port, e.StarMapVersion); err == nil {
-			sm = hist
+		hist, err := c.opts.Discovery.ResolveVersion(ctx, addr.Domain, addr.Port, e.StarMapVersion)
+		if err != nil {
+			return nil, err
 		}
+		sm = hist
 	}
 
 	var segments []orbit.SegmentPlacement
@@ -794,9 +948,11 @@ func (c *FabricClient) RecoverVaultFile(ctx context.Context, rawURI string) ([]b
 		if !ok {
 			return nil, starmap.ErrPoolNotFound
 		}
-		return c.resolveStore(*p)
+		return c.resolveStore(sm, *p)
 	}
 	mgr := index.NewManager(userHash, rec.Epoch, rec.HomePoolID, nil, rec.RecoveryPoolIDs, resolver)
+	mgr.DataKey = c.opts.EncryptionKey
+	mgr.MetadataFormat = rec.MetadataFormat
 	_, tree, err := mgr.RecoverVaultFromBackups(ctx)
 	if err != nil {
 		return nil, err
@@ -805,18 +961,37 @@ func (c *FabricClient) RecoverVaultFile(ctx context.Context, rawURI string) ([]b
 	if !ok {
 		return nil, ErrNotFound
 	}
-	switch e.Layout {
-	case "inline":
-		return data.DecodeRecord(e.InlineBytes, e.Compressed, e.Encrypted, c.opts.EncryptionKey, []byte(addr.Path), e.RecordDigest)
-	case "packed":
-		raw, err := c.getRangeFromPools(ctx, sm, e.StarMapVersion, "chunks/"+strings.TrimPrefix(e.PackRef.CID, "b3:"), e.PackRef.PoolIDs, e.PackRef.Offset, e.PackRef.Length)
-		if err != nil {
-			return nil, err
-		}
-		return data.DecodeRecord(raw, e.Compressed, e.Encrypted, c.opts.EncryptionKey, []byte(addr.Path), e.RecordDigest)
-	default:
-		return nil, fmt.Errorf("fabric: vault recovery for layout %s not implemented", e.Layout)
+	// Recovery pools carry independent copies, even if Orbit chose other pools.
+	e.StarMapVersion = sm.Version
+	if e.PackRef != nil {
+		e.PackRef.PoolIDs = rec.RecoveryPoolIDs
 	}
+	for i := range e.Chunks {
+		e.Chunks[i].PoolIDs = rec.RecoveryPoolIDs
+	}
+	reader, err := c.openEntry(ctx, sm, e)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	b, err := io.ReadAll(reader)
+	if err == nil && (int64(len(b)) != e.Size || data.ComputeCID(b) != e.RecordDigest) {
+		return nil, index.ErrIntegrity
+	}
+	return b, err
+}
+
+// ResumeVault retries backup publication without creating another commit.
+func (c *FabricClient) ResumeVault(ctx context.Context, rawURI, id string) error {
+	addr, err := uri.Parse(rawURI, c.opts.URIConfig)
+	if err != nil {
+		return err
+	}
+	mgr, _, err := c.managerForAddress(ctx, addr)
+	if err != nil {
+		return err
+	}
+	return mgr.ResumeVault(ctx, id)
 }
 
 type bytesReadSeekCloser struct {
@@ -826,13 +1001,14 @@ type bytesReadSeekCloser struct {
 func (b *bytesReadSeekCloser) Close() error { return nil }
 
 type stripedReader struct {
-	ctx    context.Context
-	client *FabricClient
-	sm     *starmap.StarMap
-	entry  index.Entry
-	aad    []byte
-	pos    int64
-	cache  map[int][]byte
+	fileKey []byte
+	ctx     context.Context
+	client  *FabricClient
+	sm      *starmap.StarMap
+	entry   index.Entry
+	aad     []byte
+	pos     int64
+	cache   map[int][]byte
 }
 
 func (s *stripedReader) Read(p []byte) (int, error) {
@@ -895,11 +1071,16 @@ func (s *stripedReader) loadChunk(idx int) ([]byte, error) {
 		return b, nil
 	}
 	ch := s.entry.Chunks[idx]
-	raw, err := s.client.getRangeFromPools(s.ctx, s.sm, s.entry.StarMapVersion, "chunks/"+strings.TrimPrefix(ch.CID, "b3:"), ch.PoolIDs, 0, ch.PhysicalSize)
-	if err != nil {
-		return nil, err
-	}
-	plain, err := data.DecodeRecord(raw, ch.Compressed, ch.Encrypted, s.client.opts.EncryptionKey, s.aad, ch.RecordDigest)
+	plain, err := s.client.getRangeFromPools(s.ctx, s.sm, s.entry.StarMapVersion, "chunks/"+strings.TrimPrefix(ch.CID, "b3:"), ch.PoolIDs, 0, ch.PhysicalSize, func(raw []byte) ([]byte, error) {
+		if data.ComputeCID(raw) != ch.CID {
+			return nil, index.ErrIntegrity
+		}
+		b, err := data.DecodeRecord(raw, ch.Compressed, ch.Encrypted, s.fileKey, s.aad, ch.RecordDigest)
+		if err == nil && int64(len(b)) != ch.LogicalSize {
+			return nil, index.ErrIntegrity
+		}
+		return b, err
+	})
 	if err != nil {
 		return nil, err
 	}

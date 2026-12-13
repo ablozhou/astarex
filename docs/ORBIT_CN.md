@@ -22,7 +22,7 @@ Orbit 采用已有的**加权 Rendezvous Hashing（HRW）**为新写入选池。
 | 读取时怎样定位？ | 从账号根沿索引找到对象引用，再用记录的地图版本解析已确认的池 ID。 | 客户端使用集群映射定位负责该 PG 的 OSD；集群维护当前实际负责服务的 OSD 集合。 | 已知 CID 后，可通过内容路由查找提供者，再向节点取块，按 CID 校验内容。 |
 | 增加一个存储位置会怎样？ | 新池参与后续写入的评分。既有对象沿用已提交的位置引用。 | 新 OSD 加入后，部分 PG 的目标集合可能变化，集群通过回填等机制逐步完成再均衡。 | 新节点取得同一内容并宣告后，读取方可以多发现一个提供者，内容的 CID 保持相同。 |
 
-**CRUSH 最值得借鉴的是客户端算路和故障域放置。** 两者可以叠加使用：当某个 astarex 池的后端是 Ceph RGW 时，Orbit 决定这份副本是否发往该 RGW；进入 Ceph 后，再由集群决定底层 OSD。机架扩容可在 Ceph 内部完成，astarex 中已确认的池 ID 仍然有效。[Ceph CRUSH Maps](https://docs.ceph.com/en/latest/rados/operations/crush-map/) · [Ceph 放置组与再均衡](https://docs.ceph.com/en/latest/architecture/dynamic-cluster-management/)
+当 astarex 存储池使用 Ceph RGW 作为后端时，Orbit 决定是否将副本写入该池，Ceph 再通过 CRUSH 根据权重和故障域规则选择底层 OSD。Ceph 集群内部扩容时，astarex 中已确认的池 ID 可以保持不变。[Ceph CRUSH Maps](https://docs.ceph.com/en/latest/rados/operations/crush-map/) · [Ceph 放置组与再均衡](https://docs.ceph.com/en/latest/architecture/dynamic-cluster-management/)
 
 **IPFS 有类似的内容寻址，而且“内容叫什么”和“去哪里取”可以分别比较。** IPFS 的 CID 标识内容，Kademlia DHT 可以按内容的 multihash 查到提供者记录。按哈希距离找到的 DHT 节点负责保存这条记录，真正传回数据块的可以是记录中列出的另一个节点。Orbit 排名靠前的池则是准备接收数据本体的后端，读取方通过 astarex 的提交清单找到写入成功的副本。若只比较“稳定名称指向可更新内容”，IPFS 中更相近的机制是 IPNS；astarex 通过账号主池上的根指针发布新的目录提交。两套系统都使用内容标识，标识的具体编码和协议需分别处理。[IPFS CID](https://docs.ipfs.tech/concepts/content-addressing/) · [DHT 提供者记录](https://docs.ipfs.tech/concepts/dht/) · [IPNS](https://docs.ipfs.tech/concepts/ipns/) · [Pinning](https://docs.ipfs.tech/concepts/persistence/)
 

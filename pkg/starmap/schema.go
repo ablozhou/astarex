@@ -45,6 +45,7 @@ func (p *Pool) HasRole(role string) bool {
 
 // StarMap is an immutable, versioned, signed multi-cloud topology map.
 type StarMap struct {
+	Port      int    `json:"-"` // Discovery transport, not signed topology data.
 	Domain    string `json:"domain"`
 	Version   int    `json:"version"`
 	UpdatedAt string `json:"updated_at"`
@@ -110,6 +111,7 @@ func (sm *StarMap) Verify() error {
 
 // AccountRecord is the domain-signed account bootstrap record stored at accounts/<user_hash>.json.
 type AccountRecord struct {
+	MetadataFormat  string   `json:"metadata_format,omitempty"`
 	UserHash        string   `json:"user_hash"`
 	HomePoolID      string   `json:"home_pool_id"`
 	Epoch           int      `json:"epoch"`

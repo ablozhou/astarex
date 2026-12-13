@@ -19,7 +19,9 @@
 
 **Cloud-vendor agnostic, AI-model agnostic—your data truly belongs to you, and your AI remains loyal to you alone.**
 
-Astarex pools your local disks, home NAS, and cloud storage into one global, end-to-end encrypted space with zero servers to run.
+Astarex pools your local disks, home NAS, and cloud storage into one global space with zero servers to run.
+
+**New accounts encrypt index metadata. File contents default to unencrypted, including `/.agents`.** Use `ax put --encrypt` or [file and directory policies](docs/KEYS.md) for sensitive data. Legacy accounts retain their policy.
 
 ---
 
@@ -41,21 +43,24 @@ Astarex gives you a **global, cloud-vendor-agnostic user storage fabric** for bo
 1. **Phone-First & Zero Servers to Run**  
    No central metadata database and no proxy server to maintain. Pool free-tier object storage, existing cloud drives, a home NAS, or local disks—and access them directly from your phone or desktop.
 2. **Switch Any Device, Always Reach *Your* Agent**  
-   Move seamlessly between your phone, laptop, and cloud workers while always connecting to the same end-to-end encrypted personal data and agent memory. If an agent corrupts its memory, roll back that folder to a clean snapshot in one step without losing work elsewhere.
+   Move seamlessly between your phone, laptop, and cloud workers while always connecting to the same personal data and agent memory. If an agent corrupts its memory, roll back that folder to a clean snapshot in one step without losing work elsewhere.
 3. **Cloud-Vendor Agnostic & `$0` Passive Migration Fees**  
    Never locked into one cloud or AI provider. When you add a cheaper cloud bucket or a new NAS, new writes use it immediately while older files stay in place—eliminating surprise cross-cloud egress bills.
 4. **A Truly Decentralized Personal Homepage**  
    Drop articles, notes, or a resume into your public folder and serve a globally reachable, multi-cloud-redundant personal homepage—owned by you, never locked into a social platform or single host.
 5. **Built for Tiny AI Files & Compute-Near-Data**  
-   Tiny files are embedded directly into index pages or packed together automatically (cutting cloud `PUT` calls by over 99%). For multi-gigabyte datasets, your phone sends a temporary, read-only link so nearby cloud compute processes the data in place.
+   Tiny files are embedded directly into index pages or packed together automatically (99.91% fewer primary write requests in a local simulation with explicit content encryption and one batch of 10,000 identical 1 KiB text files, one directory and one replica). For multi-gigabyte datasets, your phone sends a temporary, read-only link so nearby cloud compute processes the data in place.
 
 ---
 
 ## Try It Locally
 
+Use an empty directory. Repeated initialization is refused. Reserve `ax init --force` for an intentional offline reset. Read [keys and backups](docs/KEYS.md) first.
+
 From the repository root (requires Go 1.26.5 or later), try the basic **init, write, list, locate, and read** workflow locally with no cloud account required:
 
 ```sh
+export ASTAREX_HOME="$(mktemp -d)"
 # 1. Install the ax binary into GOPATH/bin (so you can run `ax` directly)
 go install ./cmd/ax
 
@@ -78,9 +83,12 @@ For snapshots, scoped UCAN tokens, MCP server testing, on-disk layout, and autom
 
 ## Current Status & Backends
 
+Mobile access, homepages and compute placement above describe product goals. The CLI and MCP tools run locally. Both default pools share the local filesystem and provide no independent hardware redundancy. The SDK accepts temporary S3 credentials. Hosted issuance and refresh are planned. Validate real endpoints separately.
+
 | Area | Current Scope |
 | --- | --- |
 | **Core Storage & Versioning** | Go SDK and `ax` CLI, local filesystem pools, adaptive inline / packed / striped file layouts, atomic batch writes, snapshots, and prefix rollback. |
+| **Cloudflare R2** | [Set up a private bucket and local vault backup](docs/DEV_GUIDE.md#24-cloudflare-r2). Use `ax r2 check` to verify connectivity and `ax init --r2-bucket` to create a new space. Tested against a mock service. |
 | **S3-Compatible Storage** | Built-in SigV4 adapter supporting custom endpoints and per-pool credentials (`fabric.Options.PoolCredentials`). Verify range reads and conditional writes (`If-None-Match` / `If-Match`) before using an endpoint as an index primary. |
 | **Declarative Policies** | Path-prefix rules for encryption, cross-cloud replication, and TTL expiry. See [default_policy.yaml](examples/default_policy.yaml) and [personal_hybrid_starmap.json](examples/personal_hybrid_starmap.json). |
 | **Planned (Phase 2 & 3)** | OS mounts (FUSE / FileProvider / WinFsp), passthrough external mounts, Rclone bridge (70+ cloud drives), HTTPS personal homepage gateway, and northbound S3 gateway. |
@@ -91,6 +99,7 @@ For snapshots, scoped UCAN tokens, MCP server testing, on-disk layout, and autom
 
 | Guide | English | 简体中文 |
 | --- | --- | --- |
+| Test readiness and R2 setup | [R2 test walkthrough](docs/R2_TESTING.md) | [R2 配置与测试](docs/DEV_GUIDE_CN.md#24-cloudflare-r2) |
 | Product vision, use cases & roadmap | [PRD](docs/PRD.md) | [产品需求文档](docs/PRD_CN.md) |
 | System architecture, protocols & Go SPI | [Architecture](docs/ARCHITECTURE.md) | [系统架构文档](docs/ARCHITECTURE_CN.md) |
 | Orbit (Object Routing Based on Immutable Topology) | [Orbit](docs/ORBIT.md) | [Orbit 算法文档](docs/ORBIT_CN.md) |

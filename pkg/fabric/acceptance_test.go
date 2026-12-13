@@ -23,13 +23,13 @@ import (
 )
 
 type testEnv struct {
-	home       string
-	priv       ed25519.PrivateKey
-	encKey     []byte
-	disc       *starmap.Discovery
-	uriCfg     uri.Config
-	poolADir   string
-	poolBDir   string
+	home     string
+	priv     ed25519.PrivateKey
+	encKey   []byte
+	disc     *starmap.Discovery
+	uriCfg   uri.Config
+	poolADir string
+	poolBDir string
 }
 
 func setupEnv(t *testing.T) *testEnv {
@@ -292,6 +292,8 @@ func TestAcceptance_MCPPackIsolation(t *testing.T) {
 	}
 
 	srv := mcp.NewServer(c, env.uriCfg, tok)
+	srv.TrustedIssuer = auth.IssuerID(env.priv.Public().(ed25519.PublicKey))
+	srv.ExpectedAudience = "sandbox-agent"
 
 	allowedArgs, _ := json.Marshal(map[string]any{"uri": "ax://~/docs/allowed.txt"})
 	got, err := srv.CallTool(ctx, "ax_read", allowedArgs, tok)
@@ -326,7 +328,7 @@ func (c *countingRootStore) PutIfMatch(ctx context.Context, key string, expected
 	return c.RootStore.PutIfMatch(ctx, key, expectedETag, r, size)
 }
 
-// Benchmark / PRD §3 verification: PutBatch of 10,000 1 KiB files reduces cloud PUTs by >= 99%.
+// Benchmark / PRD section 3 verification: PutBatch of 10,000 1 KiB files reduces cloud PUTs by >= 99%.
 func TestAcceptance_PutBatch10kSmallFilesPUTReduction(t *testing.T) {
 	ctx := context.Background()
 	env := setupEnv(t)

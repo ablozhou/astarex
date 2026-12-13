@@ -14,6 +14,8 @@ English · [简体中文](PRD_CN.md)
 
 ---
 
+> The following sections describe product goals. New accounts encrypt index metadata by default. Content encryption is opt-in per file or directory, including `/.agents`. Legacy accounts retain their policy. See [protection boundaries](KEYS.md).
+
 ## 1. Executive Summary & Product Vision
 
 ### 1.1 Vision

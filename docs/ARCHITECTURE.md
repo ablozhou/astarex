@@ -181,6 +181,10 @@ To avoid Ceph CRUSH's involuntary cross-cloud rebalancing (and prohibitive egres
 
 ### 3.2 Sharded User Index & Single-Primary CAS
 
+**Current format.** New signed account records specify `metadata_format=AXM1`. The `root.json` and recovery keys retain the `.json` suffix but contain AXM1 and AXR1 binary ciphertext respectively. New roots, commits, manifests and pages are encrypted. Metadata CIDs hash ciphertext. CAS uses backend ETags. File contents default to unencrypted. Nonempty plaintext small files use Packs. Vault replication is independent of content encryption. Legacy accounts retain the original index format. See [keys and cloud access](KEYS.md).
+
+Asynchronous cold replication, primary migration and physical reclamation below are design targets. LocalFS requires a local filesystem supporting file locks and atomic replacement. All writers must use the updated lock protocol. Avoid unverified shared mounts for multi-writer primaries.
+
 To scale to millions of files without downloading a monolithic index on mobile devices:
 * **Data Structure:** A **Sharded Merkle Prolly Tree** (Content-Addressed B-Tree) split into immutable `256KB–1MB` index pages. Each page is stored as a normal chunk addressed by its BLAKE3 CID.
 * **Account home:** At provisioning, choose an `index` pool once and publish a domain-signed `{user_hash, home_pool_id, epoch, starmap_version, recovery_pool_ids}` at `/.well-known/astarex/accounts/<user_hash>.json` over HTTP, or `accounts/<user_hash>.json` under the local domain directory. Compute `user_hash` as lowercase hex BLAKE3 of the canonical account name in UTF-8 within its domain. New devices resolve this record before reading `index/<user_hash>/root.json`. Only provisioning may create the initial root. An absent or unreachable root pauses writes.
@@ -315,6 +319,8 @@ type Client interface {
 ```
 
 ### 4.4 Built-in MCP Resource & Tool Surface
+
+The current server registers tools only. A trusted host binds the account to a root issuer and a final audience. HTTP tools authenticate each call independently. Default stdio tokens never authorize HTTP calls.
 The `ax mcp serve` command exposes standardized Model Context Protocol tools over `stdio` or Streamable HTTP:
 * `ax_read(uri, offset?, length?)` — Check task expiry, read permission and canonical URI on each call. Bound the result to the requested logical file, including for inline and packed files.
 * `ax_write(uri, content)` — Write/update file with automatic policy enforcement.

@@ -1,10 +1,13 @@
 package policy
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,7 +46,9 @@ type Rule struct {
 
 // Engine holds parsed policy rules sorted for longest-prefix matching.
 type Engine struct {
-	Rules []Rule `yaml:"rules"`
+	EncryptFiles       []string `yaml:"encrypt_files,omitempty"`
+	EncryptDirectories []string `yaml:"encrypt_directories,omitempty"`
+	Rules              []Rule   `yaml:"rules"`
 }
 
 // DefaultEngine returns the standard Astarex policy configuration.
@@ -88,6 +93,15 @@ func DefaultEngine() *Engine {
 	return e
 }
 
+// MetadataEngine separates replication and retention from content encryption.
+func MetadataEngine() *Engine {
+	e := DefaultEngine()
+	for i := range e.Rules {
+		e.Rules[i].Encryption = EncryptionNone
+	}
+	return e
+}
+
 // LoadFile loads a policy.yaml file and normalizes its rules.
 func LoadFile(filePath string) (*Engine, error) {
 	b, err := os.ReadFile(filePath)
@@ -100,8 +114,19 @@ func LoadFile(filePath string) (*Engine, error) {
 // ParseYAML parses YAML bytes into a policy Engine.
 func ParseYAML(data []byte) (*Engine, error) {
 	var e Engine
-	if err := yaml.Unmarshal(data, &e); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&e); err != nil {
 		return nil, err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return nil, fmt.Errorf("policy: expected one YAML document")
+	}
+	if len(e.Rules) == 0 && (len(e.EncryptFiles) > 0 || len(e.EncryptDirectories) > 0) {
+		e.Rules = MetadataEngine().Rules
+	}
+	if len(e.Rules) == 0 {
+		return nil, fmt.Errorf("policy: empty rules")
 	}
 	if err := e.normalize(); err != nil {
 		return nil, err
@@ -110,16 +135,34 @@ func ParseYAML(data []byte) (*Engine, error) {
 }
 
 func (e *Engine) normalize() error {
+	for _, paths := range [][]string{e.EncryptFiles, e.EncryptDirectories} {
+		for _, p := range paths {
+			if !strings.HasPrefix(p, "/") || path.Clean(p) != p || strings.ContainsAny(p, "*\\") {
+				return fmt.Errorf("policy: expected a canonical absolute path, got %q", p)
+			}
+		}
+	}
 	for i := range e.Rules {
 		r := &e.Rules[i]
-		if r.Prefix == "" {
-			r.Prefix = "/"
+		if !strings.HasPrefix(r.Prefix, "/") || r.Replicas < 0 {
+			return fmt.Errorf("policy: invalid prefix or replicas")
+		}
+		if r.Encryption != "" && r.Encryption != EncryptionE2E && r.Encryption != EncryptionNone {
+			return fmt.Errorf("policy: unknown encryption %q", r.Encryption)
+		}
+		if r.SyncMode != "" && r.SyncMode != SyncPrimary && r.SyncMode != SyncQuorum {
+			return fmt.Errorf("policy: unknown sync mode %q", r.SyncMode)
+		}
+		if r.Class == ClassPublic && r.Encryption == EncryptionE2E {
+			return fmt.Errorf("policy: incompatible encryption for %s", r.Class)
 		}
 		r.Prefix = path.Clean("/" + strings.TrimPrefix(r.Prefix, "/"))
 
 		switch r.Class {
 		case ClassVault:
-			r.Encryption = EncryptionE2E // vault enforces e2e
+			if r.Encryption == "" {
+				r.Encryption = EncryptionE2E
+			}
 			if r.Replicas < 2 {
 				r.Replicas = 2
 			}
@@ -165,6 +208,9 @@ func (e *Engine) normalize() error {
 			if err != nil {
 				return fmt.Errorf("policy: invalid ttl %q for %s: %w", r.TTL, r.Prefix, err)
 			}
+			if d <= 0 {
+				return fmt.Errorf("policy: ttl must be positive")
+			}
 			r.ttlDuration = d
 		}
 	}
@@ -179,6 +225,23 @@ func (e *Engine) normalize() error {
 // Match returns the most specific policy Rule for the given normalized path.
 func (e *Engine) Match(targetPath string) Rule {
 	norm := path.Clean("/" + strings.TrimPrefix(targetPath, "/"))
+	rule := e.matchStorage(norm)
+	for _, p := range e.EncryptFiles {
+		if norm == p {
+			rule.Encryption = EncryptionE2E
+			return rule
+		}
+	}
+	for _, p := range e.EncryptDirectories {
+		if p == "/" || p == norm || strings.HasPrefix(norm, p+"/") {
+			rule.Encryption = EncryptionE2E
+			return rule
+		}
+	}
+	return rule
+}
+
+func (e *Engine) matchStorage(norm string) Rule {
 	for _, r := range e.Rules {
 		if r.Prefix == "/" || norm == r.Prefix || strings.HasPrefix(norm, r.Prefix+"/") {
 			return r
@@ -230,11 +293,24 @@ func (r Rule) IsEncrypted() bool {
 
 func parseDurationExtended(s string) (time.Duration, error) {
 	if strings.HasSuffix(s, "d") {
-		numStr := strings.TrimSuffix(s, "d")
-		var days int
-		if _, err := fmt.Sscanf(numStr, "%d", &days); err == nil && days > 0 {
-			return time.Duration(days) * 24 * time.Hour, nil
+
+		days, err := strconv.ParseUint(strings.TrimSuffix(s, "d"), 10, 32)
+		if err != nil || days == 0 || days > uint64((1<<63-1)/(24*time.Hour)) {
+			return 0, fmt.Errorf("invalid days")
 		}
+		return time.Duration(days) * 24 * time.Hour, nil
 	}
 	return time.ParseDuration(s)
+}
+
+// Validated returns a normalized private copy for SDK callers.
+func (e *Engine) Validated() (*Engine, error) {
+	cp := &Engine{Rules: append([]Rule(nil), e.Rules...), EncryptFiles: append([]string(nil), e.EncryptFiles...), EncryptDirectories: append([]string(nil), e.EncryptDirectories...)}
+	if len(cp.Rules) == 0 && (len(cp.EncryptFiles) > 0 || len(cp.EncryptDirectories) > 0) {
+		cp.Rules = MetadataEngine().Rules
+	}
+	if len(cp.Rules) == 0 {
+		return nil, fmt.Errorf("policy: empty rules")
+	}
+	return cp, cp.normalize()
 }

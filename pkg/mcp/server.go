@@ -17,12 +17,14 @@ import (
 	"github.com/ablozhou/astarex/pkg/uri"
 )
 
-// Server implements the Astarex MCP Resource & Tool Server (stdio & Streamable HTTP).
+// Server implements the Astarex MCP tool server (stdio and HTTP POST).
 // It enforces per-call UCAN authorization so restricted agents only receive authorized logical file contents.
 type Server struct {
-	Client    fabric.Client
-	URIConfig uri.Config
-	RootToken string // Optional default UCAN token for stdio mode; HTTP mode also reads Authorization: Bearer <token>
+	Client           fabric.Client
+	URIConfig        uri.Config
+	RootToken        string // Only used for stdio.
+	TrustedIssuer    string
+	ExpectedAudience string
 }
 
 func NewServer(client fabric.Client, uriCfg uri.Config, rootToken string) *Server {
@@ -89,7 +91,15 @@ func (s *Server) HTTPHandler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		token := s.RootToken
+		if r.URL.Path != "/mcp" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Origin") != "" {
+			http.Error(w, "browser origins disabled", http.StatusForbidden)
+			return
+		}
+		var token string
 		if authHdr := r.Header.Get("Authorization"); strings.HasPrefix(authHdr, "Bearer ") {
 			token = strings.TrimPrefix(authHdr, "Bearer ")
 		}
@@ -100,6 +110,10 @@ func (s *Server) HTTPHandler() http.Handler {
 				JSONRPC: "2.0",
 				Error:   &rpcError{Code: -32700, Message: "parse error"},
 			})
+			return
+		}
+		if req.Method == "tools/call" && token == "" {
+			http.Error(w, "missing bearer token", http.StatusUnauthorized)
 			return
 		}
 		resp := s.HandleRequest(r.Context(), req, token)
@@ -176,10 +190,12 @@ func (s *Server) HandleRequest(ctx context.Context, req rpcRequest, token string
 
 // CallTool executes an MCP tool after verifying UCAN token authorization.
 func (s *Server) CallTool(ctx context.Context, name string, rawArgs json.RawMessage, token string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	var claims *auth.Claims
 	if token != "" {
 		var err error
-		claims, err = auth.Verify(token, time.Now())
+		claims, err = auth.VerifyFor(token, time.Now(), s.TrustedIssuer, s.ExpectedAudience)
 		if err != nil {
 			return "", fmt.Errorf("unauthorized: %w", err)
 		}
@@ -204,6 +220,10 @@ func (s *Server) CallTool(ctx context.Context, name string, rawArgs json.RawMess
 		if err := auth.Authorize(claims, canon, auth.CapRead); err != nil {
 			return "", err
 		}
+		const maxRead = 4 << 20
+		if args.Offset < 0 || args.Length < 0 || args.Length > maxRead {
+			return "", errors.New("invalid range or read exceeds 4 MiB")
+		}
 		rc, err := s.Client.Open(ctx, canon)
 		if err != nil {
 			return "", err
@@ -219,7 +239,10 @@ func (s *Server) CallTool(ctx context.Context, name string, rawArgs json.RawMess
 		if args.Length > 0 {
 			reader = io.LimitReader(rc, args.Length)
 		}
-		b, err := io.ReadAll(reader)
+		b, err := io.ReadAll(io.LimitReader(reader, maxRead+1))
+		if len(b) > maxRead {
+			return "", errors.New("read exceeds 4 MiB, use offset and length")
+		}
 		if err != nil {
 			return "", err
 		}
@@ -323,6 +346,9 @@ func (s *Server) canonicalize(rawURI string) (string, error) {
 	addr, err := uri.Parse(rawURI, s.URIConfig)
 	if err != nil {
 		return "", err
+	}
+	if addr.User == "" || addr.User != s.URIConfig.CurrentUser || addr.Domain != strings.ToLower(s.URIConfig.DefaultDomain) || addr.Port != 0 {
+		return "", auth.ErrUnauthorized
 	}
 	return addr.String(), nil
 }

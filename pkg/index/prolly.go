@@ -2,6 +2,8 @@ package index
 
 import (
 	"encoding/json"
+	"errors"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -36,20 +38,21 @@ type ChunkRef struct {
 
 // Entry represents a logical file in the user's directory tree.
 type Entry struct {
-	Path           string     `json:"path"`
-	Size           int64      `json:"size"`
-	Layout         string     `json:"layout"` // "inline" | "packed" | "striped" | "passthrough"
-	PolicyClass    string     `json:"policy_class"`
-	PolicyGroup    string     `json:"policy_group"`
-	Encrypted      bool       `json:"encrypted"`
-	Compressed     bool       `json:"compressed"`
-	StarMapVersion int        `json:"starmap_version"`
-	ModTimeUnix    int64      `json:"mod_time_unix"`
-	ExpiresAtUnix  int64      `json:"expires_at_unix,omitempty"`
-	RecordDigest   string     `json:"record_digest,omitempty"`
-	InlineBytes    []byte     `json:"inline_bytes,omitempty"`
-	PackRef        *PackRef   `json:"pack_ref,omitempty"`
-	Chunks         []ChunkRef `json:"chunks,omitempty"`
+	Encryption     *data.KeyEnvelope `json:"encryption,omitempty"`
+	Path           string            `json:"path"`
+	Size           int64             `json:"size"`
+	Layout         string            `json:"layout"` // "inline" | "packed" | "striped" | "directory"
+	PolicyClass    string            `json:"policy_class"`
+	PolicyGroup    string            `json:"policy_group"`
+	Encrypted      bool              `json:"encrypted"`
+	Compressed     bool              `json:"compressed"`
+	StarMapVersion int               `json:"starmap_version"`
+	ModTimeUnix    int64             `json:"mod_time_unix"`
+	ExpiresAtUnix  int64             `json:"expires_at_unix,omitempty"`
+	RecordDigest   string            `json:"record_digest,omitempty"`
+	InlineBytes    []byte            `json:"inline_bytes,omitempty"`
+	PackRef        *PackRef          `json:"pack_ref,omitempty"`
+	Chunks         []ChunkRef        `json:"chunks,omitempty"`
 }
 
 // IsExpired reports whether an ephemeral entry has passed its TTL.
@@ -164,4 +167,33 @@ func isProllyBoundary(p string) bool {
 func ComputeMerkleRoot(pages []PageRef) string {
 	b, _ := json.Marshal(pages)
 	return data.ComputeCID(b)
+}
+
+var ErrPathConflict = errors.New("index: file and directory paths conflict")
+
+// ValidatePaths applies the same namespace rules before uploads and after a CAS merge.
+func (t *MemoryTree) ValidatePaths(now time.Time, additional []string) error {
+	files := make(map[string]bool, len(t.Entries)+len(additional))
+	for p, e := range t.Entries {
+		if !e.IsExpired(now) {
+			files[p] = e.Layout != "directory"
+		}
+	}
+	for _, p := range additional {
+		if isFile, ok := files[p]; ok && !isFile {
+			return ErrPathConflict
+		}
+		files[p] = true
+	}
+	for p := range files {
+		if p == "/" || !strings.HasPrefix(p, "/") || path.Clean(p) != p {
+			return ErrPathConflict
+		}
+		for parent := path.Dir(p); parent != "/"; parent = path.Dir(parent) {
+			if files[parent] {
+				return ErrPathConflict
+			}
+		}
+	}
+	return nil
 }

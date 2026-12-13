@@ -2,7 +2,7 @@
 .docs/
 
 # Build artifacts
-ax
+/ax
 ax.exe
 *.exe
 *.test

@@ -1,7 +1,10 @@
+# Optional content encryption, independent of storage placement.
+# encrypt_files: ["/docs/tax.pdf"]
+# encrypt_directories: ["/private"]
 rules:
   - prefix: /.agents
     class: vault
-    encryption: e2e
+    encryption: none
     replicas: 2
     cross_cloud: true
     sync_mode: quorum
@@ -15,7 +18,7 @@ rules:
 
   - prefix: /tmp
     class: ephemeral
-    encryption: e2e
+    encryption: none
     replicas: 1
     allow_ephemeral: true
     ttl: 24h
@@ -23,6 +26,6 @@ rules:
 
   - prefix: /
     class: standard
-    encryption: e2e
+    encryption: none
     replicas: 1
     sync_mode: primary

@@ -17,11 +17,11 @@ const (
 )
 
 var (
-	ErrInvalidToken      = errors.New("auth: invalid token format")
-	ErrTokenExpired      = errors.New("auth: token expired")
-	ErrInvalidSignature  = errors.New("auth: invalid token signature")
-	ErrUnauthorized      = errors.New("auth: unauthorized for resource or action")
-	ErrEscalationDenied  = errors.New("auth: attenuation cannot exceed parent capabilities or expiry")
+	ErrInvalidToken     = errors.New("auth: invalid token format")
+	ErrTokenExpired     = errors.New("auth: token expired")
+	ErrInvalidSignature = errors.New("auth: invalid token signature")
+	ErrUnauthorized     = errors.New("auth: unauthorized for resource or action")
+	ErrEscalationDenied = errors.New("auth: attenuation cannot exceed parent capabilities or expiry")
 )
 
 type Capability struct {
@@ -49,6 +49,9 @@ func IssuerID(pub ed25519.PublicKey) string {
 
 // IssueRoot issues a root UCAN/JWT signed by priv.
 func IssueRoot(priv ed25519.PrivateKey, aud string, ttl time.Duration, att []Capability) (string, error) {
+	if len(priv) != ed25519.PrivateKeySize || aud == "" || ttl <= 0 || !validCaps(att) {
+		return "", ErrInvalidToken
+	}
 	pub := priv.Public().(ed25519.PublicKey)
 	claims := Claims{
 		Iss: IssuerID(pub),
@@ -61,6 +64,9 @@ func IssueRoot(priv ed25519.PrivateKey, aud string, ttl time.Duration, att []Cap
 
 // Attenuate delegates a monotonically attenuated child token from parentToken.
 func Attenuate(parentToken string, holderPriv ed25519.PrivateKey, newAud string, ttl time.Duration, att []Capability) (string, error) {
+	if len(holderPriv) != ed25519.PrivateKeySize || newAud == "" || ttl <= 0 || !validCaps(att) {
+		return "", ErrInvalidToken
+	}
 	parentClaims, err := Verify(parentToken, time.Now())
 	if err != nil {
 		return "", err
@@ -93,11 +99,48 @@ func Attenuate(parentToken string, holderPriv ed25519.PrivateKey, newAud string,
 
 // Verify validates the token signature, expiration, and any parent proof chain offline.
 func Verify(token string, now time.Time) (*Claims, error) {
+	return verify(token, now, "", 0)
+}
+
+// VerifyFor anchors every proof to a trusted root and binds the final audience.
+func VerifyFor(token string, now time.Time, root, audience string) (*Claims, error) {
+	if root == "" || audience == "" {
+		return nil, ErrUnauthorized
+	}
+	claims, err := verify(token, now, root, 0)
+	if err != nil {
+		return nil, err
+	}
+	if claims.Aud != audience {
+		return nil, ErrUnauthorized
+	}
+	return claims, nil
+}
+func validCaps(caps []Capability) bool {
+	if len(caps) == 0 {
+		return false
+	}
+	for _, c := range caps {
+		if capRank(c.Can) == 0 || !strings.HasPrefix(c.With, "ax://") || strings.Contains(strings.TrimSuffix(c.With, "/*"), "*") {
+			return false
+		}
+	}
+	return true
+}
+func verify(token string, now time.Time, root string, depth int) (*Claims, error) {
+	if depth > 12 || len(token) > 65536 {
+		return nil, ErrInvalidToken
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, ErrInvalidToken
 	}
 
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	var hdr jwtHeader
+	if err != nil || json.Unmarshal(headerBytes, &hdr) != nil || hdr.Alg != "EdDSA" || hdr.Typ != "JWT" {
+		return nil, ErrInvalidToken
+	}
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
 		return nil, fmt.Errorf("%w: payload decode: %v", ErrInvalidToken, err)
@@ -107,7 +150,13 @@ func Verify(token string, now time.Time) (*Claims, error) {
 		return nil, fmt.Errorf("%w: claims json: %v", ErrInvalidToken, err)
 	}
 
-	if now.Unix() > claims.Exp {
+	if claims.Aud == "" || !validCaps(claims.Att) {
+		return nil, ErrInvalidToken
+	}
+	if len(claims.Prf) == 0 && root != "" && claims.Iss != root {
+		return nil, ErrUnauthorized
+	}
+	if now.Unix() >= claims.Exp {
 		return nil, ErrTokenExpired
 	}
 
@@ -129,7 +178,7 @@ func Verify(token string, now time.Time) (*Claims, error) {
 		var parentCaps []Capability
 		var minParentExp int64
 		for _, pTok := range claims.Prf {
-			pClaims, err := Verify(pTok, now)
+			pClaims, err := verify(pTok, now, root, depth+1)
 			if err != nil {
 				return nil, fmt.Errorf("parent proof invalid: %w", err)
 			}
@@ -156,7 +205,7 @@ func Verify(token string, now time.Time) (*Claims, error) {
 
 // Authorize checks if claims permit action ("ax/read", "ax/write", "ax/admin") on targetURI.
 func Authorize(claims *Claims, targetURI string, action string) error {
-	if claims == nil {
+	if claims == nil || capRank(action) == 0 {
 		return ErrUnauthorized
 	}
 	if capabilitiesCover(claims.Att, Capability{With: targetURI, Can: action}) {
@@ -220,10 +269,6 @@ func resourceCovers(pattern, target string) bool {
 	if strings.HasSuffix(pattern, "/*") {
 		prefix := strings.TrimSuffix(pattern, "*")
 		return strings.HasPrefix(target, prefix) || target+"/" == prefix
-	}
-	if strings.HasSuffix(pattern, "*") {
-		prefix := strings.TrimSuffix(pattern, "*")
-		return strings.HasPrefix(target, prefix)
 	}
 	return false
 }

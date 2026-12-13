@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ablozhou/astarex/pkg/data"
-	"github.com/ablozhou/astarex/pkg/policy"
+
 	"github.com/ablozhou/astarex/pkg/store"
 )
 
@@ -21,7 +21,7 @@ var (
 	ErrRootNotFound   = errors.New("index: account root not found (account not initialized)")
 	ErrRootReadOnly   = errors.New("index: root is sealed read-only (primary migration in progress)")
 	ErrEpochMismatch  = errors.New("index: account epoch mismatch (re-discover primary pool)")
-	ErrCommitConflict = errors.New("index: rollback conflict on target prefix")
+	ErrCommitConflict = errors.New("index: concurrent change on target prefix")
 )
 
 // RootPointer is the mutable CAS object at index/<user_hash>/root.json.
@@ -35,6 +35,7 @@ type RootPointer struct {
 
 // Commit is an immutable commit object stored at chunks/<commit_id>.
 type Commit struct {
+	UserHash       string   `json:"user_hash,omitempty"`
 	ID             string   `json:"id"`
 	ParentID       string   `json:"parent_id,omitempty"`
 	SecondParentID string   `json:"second_parent_id,omitempty"`
@@ -62,12 +63,14 @@ type PoolResolver func(poolID string) (store.ChunkStoreSPI, error)
 
 // Manager manages CAS commits, caching, 3-way merges, snapshots/rollbacks, and vault recovery.
 type Manager struct {
-	UserHash      string
-	Epoch         int
-	PrimaryPoolID string
-	PrimaryStore  store.RootStore
-	BackupPoolIDs []string
-	ResolvePool   PoolResolver
+	MetadataFormat string
+	DataKey        []byte
+	UserHash       string
+	Epoch          int
+	PrimaryPoolID  string
+	PrimaryStore   store.RootStore
+	BackupPoolIDs  []string
+	ResolvePool    PoolResolver
 
 	mu          sync.RWMutex
 	pageCache   map[string]*LeafPage // cid -> LeafPage
@@ -120,7 +123,10 @@ func (m *Manager) InitAccount(ctx context.Context, starMapVersion int) (*RootPoi
 		Generation: 1,
 		CommitID:   commit.ID,
 	}
-	b, _ := json.Marshal(root)
+	b, err := m.encodeMetadata("root", root)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := m.PrimaryStore.PutIfAbsent(ctx, m.rootKey(), bytes.NewReader(b), int64(len(b))); err != nil {
 		return nil, err
 	}
@@ -143,8 +149,11 @@ func (m *Manager) LoadHead(ctx context.Context) (*RootPointer, string, *Commit, 
 		return nil, "", nil, nil, err
 	}
 	var root RootPointer
-	if err := json.Unmarshal(b, &root); err != nil {
+	if err := m.decodeMetadata("root", b, &root); err != nil {
 		return nil, "", nil, nil, err
+	}
+	if root.UserHash != m.UserHash || root.Generation < 1 || meta.ETag == "" {
+		return nil, "", nil, nil, ErrIntegrity
 	}
 	if root.Epoch != m.Epoch {
 		return nil, "", nil, nil, ErrEpochMismatch
@@ -156,6 +165,9 @@ func (m *Manager) LoadHead(ctx context.Context) (*RootPointer, string, *Commit, 
 	commit, tree, err := m.LoadCommitTree(ctx, root.CommitID, nil)
 	if err != nil {
 		return nil, "", nil, nil, err
+	}
+	if root.Generation != commit.Generation {
+		return nil, "", nil, nil, ErrIntegrity
 	}
 	return &root, meta.ETag, commit, tree, nil
 }
@@ -177,7 +189,13 @@ func (m *Manager) LoadCommitTree(ctx context.Context, commitID string, hintPools
 		if err != nil {
 			return nil, nil, err
 		}
+		if len(page.Entries) == 0 || len(page.Entries) != pr.Count || page.MinPath != pr.MinPath || page.MaxPath != pr.MaxPath || page.Entries[0].Path != pr.MinPath || page.Entries[len(page.Entries)-1].Path != pr.MaxPath {
+			return nil, nil, ErrIntegrity
+		}
 		for _, e := range page.Entries {
+			if _, duplicate := tree.Entries[e.Path]; duplicate || !validEntry(e) {
+				return nil, nil, ErrIntegrity
+			}
 			tree.Entries[e.Path] = e
 		}
 	}
@@ -194,6 +212,21 @@ func (m *Manager) CommitTree(
 	starMapVersion int,
 	message string,
 ) (*RootPointer, *Commit, error) {
+	return m.commitTree(ctx, baseRoot, baseETag, baseTree, newTree, starMapVersion, message, "")
+}
+
+// CommitDirectory rejects changes to the target subtree during the operation.
+func (m *Manager) CommitDirectory(ctx context.Context, root *RootPointer, tag string, base, next *MemoryTree, version int, operation, prefix string) error {
+	_, _, err := m.commitTree(ctx, root, tag, base, next, version, operation, prefix)
+	return err
+}
+
+func (m *Manager) commitTree(ctx context.Context, baseRoot *RootPointer, baseETag string, baseTree, newTree *MemoryTree, starMapVersion int, message, guardedPrefix string) (*RootPointer, *Commit, error) {
+	if hasVault(baseTree) || hasVault(newTree) {
+		if len(m.DataKey) != 32 || len(m.BackupPoolIDs) == 0 {
+			return nil, nil, errors.New("index: vault requires a master key and recovery pools")
+		}
+	}
 	curRoot := baseRoot
 	curETag := baseETag
 	curBaseTree := baseTree
@@ -201,6 +234,9 @@ func (m *Manager) CommitTree(
 	secondParent := ""
 
 	for attempt := 0; attempt < 8; attempt++ {
+		if err := candidateTree.ValidatePaths(time.Now(), nil); err != nil {
+			return nil, nil, err
+		}
 		treeCID, manifest, err := m.persistTree(ctx, candidateTree, starMapVersion, []string{m.PrimaryPoolID})
 		if err != nil {
 			return nil, nil, err
@@ -226,38 +262,73 @@ func (m *Manager) CommitTree(
 			Generation: commit.Generation,
 			CommitID:   commit.ID,
 		}
-		rb, _ := json.Marshal(nextRoot)
-
-		_, err = m.PrimaryStore.PutIfMatch(ctx, m.rootKey(), curETag, bytes.NewReader(rb), int64(len(rb)))
-		if err == nil {
-			// If tree has vault entries and backup pools are configured, publish recovery record.
-			if err := m.publishVaultRecovery(ctx, nextRoot, commit, manifest, candidateTree); err != nil {
-				return nil, nil, err
-			}
-			return nextRoot, commit, nil
-		}
-		if !errors.Is(err, store.ErrPreconditionFailed) {
+		rb, err := m.encodeMetadata("root", nextRoot)
+		if err != nil {
 			return nil, nil, err
 		}
 
+		_, err = m.PrimaryStore.PutIfMatch(ctx, m.rootKey(), curETag, bytes.NewReader(rb), int64(len(rb)))
+		if err != nil && !errors.Is(err, store.ErrPreconditionFailed) {
+			published, checkErr := m.published(ctx, commit.ID)
+			if checkErr != nil {
+				return nil, nil, fmt.Errorf("index: uncertain commit %s (%w), history check: %v", commit.ID, err, checkErr)
+			}
+			if !published {
+				return nil, nil, err
+			}
+			err = nil
+		}
+		finish := func() (*RootPointer, *Commit, error) {
+			if !hasVault(curBaseTree) && !hasVault(candidateTree) {
+				return nextRoot, commit, nil
+			}
+			if err := m.publishVaultRecovery(ctx, nextRoot, commit, manifest, candidateTree); err != nil {
+				return nextRoot, commit, &RecoveryPendingError{CommitID: commit.ID, Err: err}
+			}
+			return nextRoot, commit, nil
+		}
+		if err == nil {
+			return finish()
+		}
 		// CAS conflict: reload remote head and 3-way merge
-		remoteRoot, remoteETag, remoteCommit, remoteTree, loadErr := m.LoadHead(ctx)
+		remoteRoot, remoteETag, _, remoteTree, loadErr := m.LoadHead(ctx)
 		if loadErr != nil {
 			return nil, nil, loadErr
 		}
-		candidateTree = ThreeWayMerge(curBaseTree, candidateTree, remoteTree, commit.ID)
+		if guardedPrefix != "" && !prefixEqual(baseTree, remoteTree, guardedPrefix) {
+			return nil, nil, ErrCommitConflict
+		}
+		if remoteRoot.CommitID == commit.ID {
+			return finish()
+		}
+		merged, moves := mergeTrees(curBaseTree, candidateTree, remoteTree, commit.ID)
+		for dest, src := range moves {
+			entry, err := m.rebind(ctx, src, dest)
+			if err != nil {
+				return nil, nil, err
+			}
+			merged.Entries[dest] = entry
+		}
+		candidateTree = merged
 		curRoot = remoteRoot
 		curETag = remoteETag
 		curBaseTree = remoteTree
-		secondParent = remoteCommit.ID
+		secondParent = commit.ID
 	}
 
 	return nil, nil, errors.New("index: CAS commit failed after max retries")
 }
 
+// ThreeWayMerge previews metadata changes. CommitTree also re-seals moved records.
 // ThreeWayMerge merges localNew against remote using base as the common ancestor.
 // Non-overlapping path changes merge cleanly; same-path conflicts preserve remote and write a conflict copy.
 func ThreeWayMerge(base, localNew, remote *MemoryTree, localCommitID string) *MemoryTree {
+	merged, _ := mergeTrees(base, localNew, remote, localCommitID)
+	return merged
+}
+
+func mergeTrees(base, localNew, remote *MemoryTree, localCommitID string) (*MemoryTree, map[string]Entry) {
+	moves := make(map[string]Entry)
 	merged := remote.Clone()
 	shortID := strings.TrimPrefix(localCommitID, "b3:")
 	if len(shortID) > 8 {
@@ -302,13 +373,22 @@ func ThreeWayMerge(base, localNew, remote *MemoryTree, localCommitID string) *Me
 		// Conflict: preserve remote at p, and save local version as conflict copy
 		if inLocal {
 			conflictPath := fmt.Sprintf("%s.conflict-%s", p, shortID)
+			for i := 1; ; i++ {
+				_, exists := merged.Entries[conflictPath]
+				_, reserved := allLocal[conflictPath]
+				if !exists && !reserved {
+					break
+				}
+				conflictPath = fmt.Sprintf("%s.conflict-%s-%d", p, shortID, i)
+			}
+			moves[conflictPath] = lEntry
 			cp := lEntry
 			cp.Path = conflictPath
 			merged.Entries[conflictPath] = cp
 		}
 	}
 
-	return merged
+	return merged, moves
 }
 
 func entriesEqual(a Entry, hasA bool, b Entry, hasB bool) bool {
@@ -318,11 +398,21 @@ func entriesEqual(a Entry, hasA bool, b Entry, hasB bool) bool {
 	if !hasA {
 		return true
 	}
-	return a.RecordDigest == b.RecordDigest && a.Size == b.Size && a.Layout == b.Layout && a.ModTimeUnix == b.ModTimeUnix
+	return reflect.DeepEqual(a, b)
 }
 
 // Rollback restores all entries under prefix from snapshotID while preserving concurrent changes outside prefix.
 func (m *Manager) Rollback(ctx context.Context, prefix string, snapshotID string, starMapVersion int) (*RootPointer, *Commit, error) {
+	if prefix == "" {
+		prefix = "/"
+	}
+	ok, err := m.published(ctx, snapshotID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !ok {
+		return nil, nil, errors.New("index: snapshot outside account history")
+	}
 	_, snapTree, err := m.LoadCommitTree(ctx, snapshotID, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("index: load snapshot %s: %w", snapshotID, err)
@@ -347,7 +437,7 @@ func (m *Manager) Rollback(ctx context.Context, prefix string, snapshotID string
 		}
 	}
 
-	return m.CommitTree(ctx, root, etag, curTree, nextTree, starMapVersion, fmt.Sprintf("rollback %s to %s", prefix, snapshotID))
+	return m.commitTree(ctx, root, etag, curTree, nextTree, starMapVersion, "rollback to "+snapshotID, prefix)
 }
 
 func hasPathPrefix(p, prefix string) bool {
@@ -365,7 +455,7 @@ func (m *Manager) persistTree(ctx context.Context, tree *MemoryTree, starMapVers
 
 	for _, pg := range pages {
 		pgCopy := pg
-		b, err := json.Marshal(pgCopy)
+		b, err := m.encodeMetadata("page", pgCopy)
 		if err != nil {
 			return "", TreeManifest{}, err
 		}
@@ -391,7 +481,7 @@ func (m *Manager) persistTree(ctx context.Context, tree *MemoryTree, starMapVers
 		MerkleRoot: ComputeMerkleRoot(pageRefs),
 		Pages:      pageRefs,
 	}
-	mb, err := json.Marshal(manifest)
+	mb, err := m.encodeMetadata("tree", manifest)
 	if err != nil {
 		return "", TreeManifest{}, err
 	}
@@ -403,15 +493,19 @@ func (m *Manager) persistTree(ctx context.Context, tree *MemoryTree, starMapVers
 }
 
 func (m *Manager) persistCommit(ctx context.Context, c Commit, poolIDs []string) (*Commit, error) {
+	c.UserHash = m.UserHash
 	c.ID = ""
-	raw, err := json.Marshal(c)
+	raw, err := m.encodeMetadata("commit", c)
 	if err != nil {
 		return nil, err
 	}
 	c.ID = data.ComputeCID(raw)
-	full, err := json.Marshal(c)
-	if err != nil {
-		return nil, err
+	full := raw
+	if m.MetadataFormat == "" {
+		full, err = json.Marshal(c)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := m.putToPools(ctx, chunkKey(c.ID), full, poolIDs); err != nil {
 		return nil, err
@@ -420,107 +514,6 @@ func (m *Manager) persistCommit(ctx context.Context, c Commit, poolIDs []string)
 	m.commitCache[c.ID] = &c
 	m.mu.Unlock()
 	return &c, nil
-}
-
-func (m *Manager) publishVaultRecovery(ctx context.Context, root *RootPointer, commit *Commit, manifest TreeManifest, tree *MemoryTree) error {
-	if len(m.BackupPoolIDs) == 0 {
-		return nil
-	}
-	// Collect vault entries into pages for self-contained recovery
-	var vaultEntries []Entry
-	for _, e := range tree.SortedEntries(time.Now()) {
-		if e.PolicyClass == policy.ClassVault {
-			vaultEntries = append(vaultEntries, e)
-		}
-	}
-	if len(vaultEntries) == 0 {
-		return nil
-	}
-
-	rec := RecoveryRecord{
-		UserHash:       m.UserHash,
-		Epoch:          root.Epoch,
-		Generation:     root.Generation,
-		Commit:         *commit,
-		Tree:           manifest,
-		VaultPages:     ShardIntoPages(vaultEntries),
-		StarMapVersion: commit.StarMapVersion,
-	}
-	rb, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	recKey := fmt.Sprintf("index/%s/recovery/%012d-%s.json", m.UserHash, root.Generation, strings.TrimPrefix(commit.ID, "b3:"))
-
-	for _, pid := range m.BackupPoolIDs {
-		if pid == m.PrimaryPoolID {
-			continue
-		}
-		st, err := m.ResolvePool(pid)
-		if err != nil {
-			return fmt.Errorf("vault recovery resolve pool %s: %w", pid, err)
-		}
-		if _, err := st.PutChunk(ctx, recKey, bytes.NewReader(rb), int64(len(rb))); err != nil {
-			return fmt.Errorf("vault recovery write to pool %s: %w", pid, err)
-		}
-	}
-	return nil
-}
-
-// RecoverVaultFromBackups recovers the latest complete vault tree from backup pools when the primary pool is down.
-func (m *Manager) RecoverVaultFromBackups(ctx context.Context) (*RecoveryRecord, *MemoryTree, error) {
-	prefix := fmt.Sprintf("index/%s/recovery/", m.UserHash)
-	var latest *RecoveryRecord
-
-	for _, pid := range m.BackupPoolIDs {
-		st, err := m.ResolvePool(pid)
-		if err != nil {
-			continue
-		}
-		lister, ok := st.(store.PrefixLister)
-		if !ok {
-			continue
-		}
-		keys, err := lister.ListPrefix(ctx, prefix)
-		if err != nil || len(keys) == 0 {
-			continue
-		}
-		sort.Strings(keys)
-		// Try newest recovery record first
-		for i := len(keys) - 1; i >= 0; i-- {
-			rc, _, err := st.GetChunk(ctx, keys[i])
-			if err != nil {
-				continue
-			}
-			b, err := io.ReadAll(rc)
-			rc.Close()
-			if err != nil {
-				continue
-			}
-			var rec RecoveryRecord
-			if err := json.Unmarshal(b, &rec); err != nil {
-				continue
-			}
-			if latest == nil || rec.Generation > latest.Generation {
-				latest = &rec
-			}
-			break
-		}
-	}
-
-	if latest == nil {
-		return nil, nil, errors.New("index: no recoverable vault record found on backup pools")
-	}
-
-	tree := NewMemoryTree()
-	for _, pg := range latest.VaultPages {
-		for _, e := range pg.Entries {
-			if !e.IsExpired(time.Now()) {
-				tree.Entries[e.Path] = e
-			}
-		}
-	}
-	return latest, tree, nil
 }
 
 func (m *Manager) putToPools(ctx context.Context, key string, b []byte, poolIDs []string) error {
@@ -544,15 +537,22 @@ func (m *Manager) loadCommit(ctx context.Context, cid string, hintPools []string
 	}
 	m.mu.RUnlock()
 
-	b, err := m.getFromPools(ctx, chunkKey(cid), hintPools)
+	b, err := m.readVerified(ctx, cid, hintPools, m.MetadataFormat == "")
 	if err != nil {
 		return nil, err
 	}
 	var c Commit
-	if err := json.Unmarshal(b, &c); err != nil {
+	if err := m.decodeMetadata("commit", b, &c); err != nil {
 		return nil, err
 	}
-	c.ID = cid
+	if m.MetadataFormat != "" {
+		if c.ID != "" || c.UserHash != m.UserHash || c.Generation < 1 {
+			return nil, ErrIntegrity
+		}
+		c.ID = cid
+	} else if !validCommit(c, cid, m.UserHash) {
+		return nil, ErrIntegrity
+	}
 	m.mu.Lock()
 	m.commitCache[cid] = &c
 	m.mu.Unlock()
@@ -560,13 +560,16 @@ func (m *Manager) loadCommit(ctx context.Context, cid string, hintPools []string
 }
 
 func (m *Manager) loadTreeManifest(ctx context.Context, cid string, hintPools []string) (*TreeManifest, error) {
-	b, err := m.getFromPools(ctx, chunkKey(cid), hintPools)
+	b, err := m.getFromPools(ctx, cid, hintPools)
 	if err != nil {
 		return nil, err
 	}
 	var tm TreeManifest
-	if err := json.Unmarshal(b, &tm); err != nil {
+	if err := m.decodeMetadata("tree", b, &tm); err != nil {
 		return nil, err
+	}
+	if tm.MerkleRoot != ComputeMerkleRoot(tm.Pages) {
+		return nil, ErrIntegrity
 	}
 	return &tm, nil
 }
@@ -579,12 +582,12 @@ func (m *Manager) loadLeafPage(ctx context.Context, cid string, hintPools []stri
 	}
 	m.mu.RUnlock()
 
-	b, err := m.getFromPools(ctx, chunkKey(cid), hintPools)
+	b, err := m.getFromPools(ctx, cid, hintPools)
 	if err != nil {
 		return nil, err
 	}
 	var p LeafPage
-	if err := json.Unmarshal(b, &p); err != nil {
+	if err := m.decodeMetadata("page", b, &p); err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
@@ -593,7 +596,14 @@ func (m *Manager) loadLeafPage(ctx context.Context, cid string, hintPools []stri
 	return &p, nil
 }
 
-func (m *Manager) getFromPools(ctx context.Context, key string, hintPools []string) ([]byte, error) {
+func (m *Manager) getFromPools(ctx context.Context, cid string, hintPools []string) ([]byte, error) {
+	return m.readVerified(ctx, cid, hintPools, false)
+}
+func (m *Manager) readVerified(ctx context.Context, cid string, hintPools []string, isCommit bool) ([]byte, error) {
+	if !validCID(cid) {
+		return nil, ErrIntegrity
+	}
+	key := chunkKey(cid)
 	pools := hintPools
 	if len(pools) == 0 {
 		pools = []string{m.PrimaryPoolID}
@@ -615,6 +625,23 @@ func (m *Manager) getFromPools(ctx context.Context, key string, hintPools []stri
 		if err != nil {
 			lastErr = err
 			continue
+		}
+		if !isCommit && data.ComputeCID(b) != cid {
+			lastErr = ErrIntegrity
+			continue
+		}
+		if isCommit {
+			// Commit IDs hash the canonical object with a blank ID.
+			var c Commit
+			if json.Unmarshal(b, &c) != nil || !validCommit(c, cid, m.UserHash) {
+				lastErr = ErrIntegrity
+				continue
+			}
+			canonical, _ := json.Marshal(c)
+			if !bytes.Equal(b, canonical) {
+				lastErr = ErrIntegrity
+				continue
+			}
 		}
 		return b, nil
 	}

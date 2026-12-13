@@ -1,0 +1,29 @@
+package policy
+
+import "testing"
+
+func TestInvalidPolicies(t *testing.T) {
+	for _, v := range []string{"encryption: typo", "sync_mode: invalid", "ttl: -1s", "ttl: 0s", "ttl: 2bad", "ttl: 99999999d", "typo: any", "class: public, encryption: e2e"} {
+		if _, err := ParseYAML([]byte("rules: [{prefix: /, " + v + "}]")); err == nil {
+			t.Error(v)
+		}
+	}
+	if _, err := LoadFile("../../examples/default_policy.yaml"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOptInEncryption(t *testing.T) {
+	e, err := ParseYAML([]byte("encrypt_files: [/docs/item]\nencrypt_directories: [/private, /.agents/secret]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, expected := range map[string]bool{"/docs/item": true, "/docs/item/child": false, "/private/x": true, "/private2/x": false, "/.agents/secret/x": true, "/.agents/file": false, "/public/file": false, "/tmp/item": false} {
+		if e.Match(path).IsEncrypted() != expected {
+			t.Fatal(path)
+		}
+	}
+	if e.Match("/.agents/secret/x").Replicas != 2 || e.Match("/.agents/file").Replicas != 2 {
+		t.Fatal("placement changed")
+	}
+}

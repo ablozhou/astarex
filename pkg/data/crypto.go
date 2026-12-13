@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	ErrDecryptFailed = errors.New("data: decryption or authentication failed")
+	ErrDecryptFailed  = errors.New("data: decryption or authentication failed")
 	ErrDigestMismatch = errors.New("data: record BLAKE3 digest mismatch")
 )
 

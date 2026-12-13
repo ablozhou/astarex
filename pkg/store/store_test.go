@@ -77,7 +77,7 @@ func TestS3AdapterWithMockServer(t *testing.T) {
 				}
 			}
 			if im := r.Header.Get("If-Match"); im != "" {
-				if cur, ok := etags[key]; !ok || cur != im {
+				if cur, ok := etags[key]; !ok || "\""+cur+"\"" != im {
 					w.WriteHeader(http.StatusPreconditionFailed)
 					return
 				}
@@ -115,6 +115,7 @@ func TestS3AdapterWithMockServer(t *testing.T) {
 				if len(parts) == 2 {
 					start = atoi(parts[0])
 					end = atoi(parts[1])
+					w.Header().Set("Content-Range", "bytes "+parts[0]+"-"+parts[1]+"/"+itoa(len(b)))
 					w.WriteHeader(http.StatusPartialContent)
 					_, _ = w.Write(b[start : end+1])
 					return
@@ -200,4 +201,77 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+func TestS3TemporaryCredentials(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Amz-Security-Token") != "session" || !strings.Contains(r.Header.Get("Authorization"), ";x-amz-security-token, Signature=") {
+			t.Error("missing signed session token")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	s, err := NewS3Adapter(S3Config{Endpoint: srv.URL, AccessKey: "example", SecretKey: "example", SessionToken: "session"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.PutChunk(context.Background(), "obj", strings.NewReader("a"), 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestS3RejectsInvalidRanges(t *testing.T) {
+	for _, tc := range []struct {
+		status          int
+		header, content string
+	}{
+		{200, "", "abcd"},
+		{206, "bytes 0-1/4", "ab"},
+		{206, "bytes 1-2/4", "b"},
+		{206, "bytes 1-2/2", "bc"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Range", tc.header)
+			w.WriteHeader(tc.status)
+			w.Write([]byte(tc.content))
+		}))
+		s, err := NewS3Adapter(S3Config{Endpoint: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc, err := s.GetRange(context.Background(), "obj", 1, 2)
+		if err == nil {
+			rc.Close()
+			t.Errorf("accepted invalid response %v", tc)
+		}
+		srv.Close()
+	}
+}
+
+func TestS3Pagination(t *testing.T) {
+	for _, repeated := range []bool{true, false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/bucket" || !strings.Contains(r.URL.RawQuery, "prefix=x%20y%2F") {
+				t.Error("wrong list path", r.URL)
+			}
+			if token := r.URL.Query().Get("continuation-token"); token != "" {
+				if token != "a+b/ c=" {
+					t.Errorf("wrong token %q", token)
+				}
+				if !repeated {
+					io.WriteString(w, "<ListBucketResult><Contents><Key>x y/b</Key></Contents></ListBucketResult>")
+					return
+				}
+			}
+			io.WriteString(w, "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>a+b/ c=</NextContinuationToken><Contents><Key>x y/a</Key></Contents></ListBucketResult>")
+		}))
+		s, err := NewS3Adapter(S3Config{Endpoint: srv.URL + "/bucket"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := s.ListPrefix(context.Background(), "x y/")
+		srv.Close()
+		if repeated && err == nil || !repeated && (err != nil || strings.Join(keys, ",") != "x y/a,x y/b") {
+			t.Fatal(keys, err)
+		}
+	}
 }
