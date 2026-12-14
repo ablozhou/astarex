@@ -25,6 +25,21 @@ Astarex pools your local disks, home NAS, and cloud storage into one global spac
 
 ---
 
+## Directory upload and download
+
+New accounts prompt for a master password and keep the master key encrypted locally and in the remote key vault. Migrate old accounts with `ax key protect`; use `ax recover` with the password and storage configuration on a new device. See [key management](docs/KEYS.md) and [implementation status (Chinese)](docs/ROADMAP_CN.md).
+
+```sh
+ax push ./project ax://~/project
+ax push --encrypt ./private ax://~/private
+ax pull ax://~/project ./project-copy
+ax push --watch --interval 10m ./project ax://~/project
+```
+
+`--watch` uploads once on startup, then checks local contents every 10 minutes by default, uploading only new or changed files and new directories. Set `--interval 30s`, `5m`, or `1h`; combine with `--encrypt` if needed. Failures retry next interval; unchanged scans do not commit. Local deletions retain remote copies, and remote edits are not pulled automatically. Keep the command running; press `Ctrl+C` to stop. Restarting performs a full upload again. Each scan reads local files to hash their contents; permission and timestamp changes alone do not trigger uploads.
+
+Transfers recursively copy the source directory's **contents** directly into the destination, including hidden files and empty directories. Matching files are overwritten; destination-only entries are retained. Push publishes files and directories in one atomic commit and rejects symbolic links and special files. Pull replaces each file only after its download succeeds; the entire directory download is not atomic. Permissions and timestamps are not preserved. Explicit directories require an AXM1 account (the default for new accounts). Push currently buffers file contents in memory, so allow memory for the uploaded directory.
+
 ## Why Astarex?
 
 ### The Background
@@ -104,3 +119,5 @@ Mobile access, homepages and compute placement above describe product goals. The
 | System architecture, protocols & Go SPI | [Architecture](docs/ARCHITECTURE.md) | [系统架构文档](docs/ARCHITECTURE_CN.md) |
 | Orbit (Object Routing Based on Immutable Topology) | [Orbit](docs/ORBIT.md) | [Orbit 算法文档](docs/ORBIT_CN.md) |
 | CLI reference, MCP debugging & testing | [Developer Guide](docs/DEV_GUIDE.md) | [开发与测试指南](docs/DEV_GUIDE_CN.md) |
+| Live Cloudflare R2 testing walkthrough | [R2 Testing](docs/R2_TESTING.md) | [R2 实测指南](docs/R2_TESTING_CN.md) |
+| Frequently asked questions | [FAQ](docs/FAQ.md) | [常见问题](docs/FAQ_CN.md) |

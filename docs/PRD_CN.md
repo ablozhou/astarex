@@ -229,6 +229,8 @@ flowchart TD
 
 ### 9.2 分阶段演进路线
 
+Phase 1 的完成状态与剩余工作见[实施状态与下一步](ROADMAP_CN.md)，包括密码加密 key、远端元数据、按需缓存和离线一致性。
+
 * **Phase 1 — 核心内核与个人混合云 MVP（`ax` CLI + MCP）**：实现 `ax://` 解析、`.well-known/starmap.json` 加载、`Orbit` 算路、`S3Adapter` + `LocalFSAdapter`、三层大小文件自适应布局、CAS 用户索引、`policy.yaml` 策略、`Locate()` 及内置 MCP Server。
 
 * **Phase 2 — 多端挂载与 Rclone 桥接**：交付 Linux/macOS/Windows FUSE 挂载与 POSIX 权限投影、`RcloneAdapter`（70+ 网盘与 NAS）、原样映射外部挂载，以及 `/public/` 分布式个人主页 HTTPS 边缘网关。

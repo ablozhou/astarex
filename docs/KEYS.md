@@ -4,7 +4,13 @@ English · [简体中文](KEYS_CN.md)
 
 ## 1. Current implementation
 
-`ax init --user` selects a local name. There is no account password, X.509 certificate or second-factor login yet. The live home holds two plaintext hex files, a random 32-byte data key in `master.key` and an Ed25519 signing key in `domain.key`. Protect the host account, filesystem permissions and disk. Keep the live home away from public storage and restricted agents.
+`ax init --user` selects an account name and prompts for a master password by default. The random 32-byte master key is stored as AXK1 ciphertext in local `master.key` and published to the primary pool at `vault/keys/<user_hash>.axk`. PBKDF2-HMAC-SHA256 (600,000 iterations, random 16-byte salt) derives a wrapping key; AES-256-GCM protects the master key with format, domain and username as authenticated data. Neither the password nor the plaintext master key is uploaded. Storage access credentials remain separate.
+
+Each command unlocks the key into process memory as needed. A shared unlock agent and idle locking are not implemented. Go runtime copies, password strings, swap and crash dumps prevent a guarantee of complete memory erasure. `domain.key` remains a plaintext signing key. The local host and metadata cache are trusted; do not expose the active home to restricted agents.
+
+For automation, init/recover/key protect accept `--key-password-file PATH`; ordinary commands use `ASTAREX_KEY_PASSWORD_FILE`. Protect that file separately and keep it outside uploaded folders. Existing plaintext keys remain readable. `ax key protect` publishes the encrypted key and account metadata before replacing the local key file; it cannot erase plaintext keys in old backups. `--legacy-plaintext-key` explicitly creates a compatibility account.
+
+On a new device, run `ax recover --user NAME --domain DOMAIN --r2-bucket BUCKET` and enter the master password. `--local-pool DIR` is also supported. Password recovery requires a previously published AXK1 object. `--master-key-file` accepts encrypted keys and legacy hex keys; explicit raw-key recovery retains the legacy local format. `ax meta sync` publishes account metadata and the encrypted key; file indexes commit with ordinary file writes.
 
 The AXB1 archive created by `ax init --force` includes both keys, configuration, signed topology, account records and local pools. A 16-byte random salt and PBKDF2-HMAC-SHA256 with 600,000 iterations derive a 32-byte key from the backup passphrase. AES-256-GCM protects each file and the manifest separately with a fresh nonce and format and entry identifiers as associated data. Recovery requires the complete archive, its original passphrase and the original home path. The archive contains no passphrase. Losing the passphrase without another copy makes the archive unrecoverable. See the [developer guide](DEV_GUIDE.md).
 
@@ -38,9 +44,9 @@ Future KEK rotation can rewrap DEKs and update metadata while retaining file byt
 
 Trusted rollback protection and selective page loading are planned. CID checks detect mismatches against known references. A provider that can substitute the entire chain or hide objects can still present an earlier state. Keep independent backups and trusted client checkpoints.
 
-## 3. One master password proposal
+## 3. Master password implementation and next steps
 
-The current implementation uses local keys directly. Never replace `master.key` manually. Backup passphrases apply only to the archive. The following wrapping and password-change workflow is planned.
+Password wrapping, remote encrypted keys, password recovery and legacy-key migration are implemented. Never replace the master key manually. Backup passphrases remain separate. The following full design still requires Argon2id, stable account IDs, password changes, recovery codes, OS key storage and multi-pool key replication. Currently key objects are published only to the primary pool, and conflicting envelopes are never overwritten.
 
 In this proposal, the user enters an account identifier and one master password. The client derives an unlock key from the password and uses it to unwrap the account key. The platform stores authentication verifiers, key derivation parameters, a random salt and the wrapped account key. The master password and unwrapped account key stay on the client.
 

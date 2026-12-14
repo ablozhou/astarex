@@ -436,8 +436,19 @@ func (c *FabricClient) PutBatch(ctx context.Context, files []BatchFile) error {
 	return c.putBatch(ctx, files, false)
 }
 
+// PutBatchEncrypted encrypts all files in the batch and commits them atomically.
+func (c *FabricClient) PutBatchEncrypted(ctx context.Context, files []BatchFile) error {
+	return c.putBatch(ctx, files, true)
+}
+
 func (c *FabricClient) putBatch(ctx context.Context, files []BatchFile, encrypt bool) error {
-	if len(files) == 0 {
+	return c.PutTree(ctx, files, nil, encrypt)
+}
+
+// PutTree merges files and explicit directories into one account in one atomic
+// commit. Existing entries absent from the upload are preserved.
+func (c *FabricClient) PutTree(ctx context.Context, files []BatchFile, directories []string, encrypt bool) error {
+	if len(files) == 0 && len(directories) == 0 {
 		return nil
 	}
 
@@ -471,6 +482,22 @@ func (c *FabricClient) putBatch(ctx context.Context, files []BatchFile, encrypt 
 		paths[i] = addr.Path
 		parsed[i] = addr
 	}
+	dirs := make([]*uri.Address, 0, len(directories))
+	for _, raw := range directories {
+		addr, err := uri.Parse(raw, c.opts.URIConfig)
+		if err != nil {
+			return err
+		}
+		if firstAddr == nil {
+			firstAddr = addr
+		} else if addr.Domain != firstAddr.Domain || addr.Port != firstAddr.Port || addr.CanonicalAccount() != firstAddr.CanonicalAccount() {
+			return ErrCrossAccount
+		}
+		if seen[addr.Path] {
+			return index.ErrPathConflict
+		}
+		dirs = append(dirs, addr)
+	}
 
 	mgr, sm, err := c.managerForAddress(ctx, firstAddr)
 	if err != nil {
@@ -486,10 +513,25 @@ func (c *FabricClient) putBatch(ctx context.Context, files []BatchFile, encrypt 
 	}
 
 	now := time.Now()
-	if err = baseTree.ValidatePaths(now, paths); err != nil {
+	nextTree := baseTree.Clone()
+	if len(dirs) > 0 && mgr.MetadataFormat != index.MetadataFormat {
+		return errors.New("fabric: explicit directories require AXM1")
+	}
+	for _, addr := range dirs {
+		if addr.Path == "/" {
+			continue
+		}
+		if e, ok := nextTree.Entries[addr.Path]; ok && !e.IsExpired(now) {
+			if e.Layout != "directory" {
+				return index.ErrPathConflict
+			}
+			continue
+		}
+		nextTree.Entries[addr.Path] = index.Entry{Path: addr.Path, Layout: "directory", PolicyClass: engine.Match(addr.Path).Class, StarMapVersion: sm.Version, ModTimeUnix: now.Unix()}
+	}
+	if err = nextTree.ValidatePaths(now, paths); err != nil {
 		return err
 	}
-	nextTree := baseTree.Clone()
 
 	// Group medium files (16KB - 4MB) by (parentDir, policy.GroupKey()) for directory-affine Packs.
 	type packItem struct {

@@ -56,7 +56,7 @@ $env:ASTAREX_HOME = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToSt
 | `ax token issue` | Issue a time-bounded, least-privilege Ed25519 UCAN capability token. | `ax token issue --with "ax://andy@local/docs/*" --can ax/read --ttl 10m` |
 | `ax mcp serve` | Start the MCP tool server (`stdio` or HTTP POST). | `ax mcp serve --http 127.0.0.1:8090` |
 
-> **Local shorthand**: When `default_domain = local`, `ax:///...`, `ax://~/...`, and `ax://<user>@local/...` all resolve to the current local user's space.
+> **Local shorthand & `--user`**: `--user` is your **Astarex logical username** (independent of your OS user or cloud provider account), used to isolate each user's tree under `index/<user_hash>/`. When `default_domain = local`, `ax:///...`, `ax://~/...`, and `ax://<user>@local/...` all resolve to the current local user's space.
 
 ---
 

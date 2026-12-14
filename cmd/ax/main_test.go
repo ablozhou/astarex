@@ -13,7 +13,7 @@ func TestInitOnce(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ASTAREX_HOME", home)
 	ctx := context.Background()
-	if err := cmdInit(ctx, nil); err != nil {
+	if err := initLegacyTest(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	c, _, err := loadLocalClient()
@@ -24,7 +24,7 @@ func TestInitOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(filepath.Join(home, "master.key"))
-	if cmdInit(ctx, nil) == nil {
+	if initLegacyTest(ctx, nil) == nil {
 		t.Fatal("init succeeded twice")
 	}
 	after, _ := os.ReadFile(filepath.Join(home, "master.key"))
@@ -69,7 +69,7 @@ func TestIncompleteAndConcurrentInit(t *testing.T) {
 	if err := os.WriteFile(p, []byte("existing"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if cmdInit(ctx, nil) == nil {
+	if initLegacyTest(ctx, nil) == nil {
 		t.Fatal("partial home overwritten")
 	}
 	if b, _ := os.ReadFile(p); string(b) != "existing" {
@@ -78,7 +78,7 @@ func TestIncompleteAndConcurrentInit(t *testing.T) {
 	t.Setenv("ASTAREX_HOME", t.TempDir())
 	done := make(chan error, 2)
 	for range 2 {
-		go func() { done <- cmdInit(ctx, nil) }()
+		go func() { done <- initLegacyTest(ctx, nil) }()
 	}
 	if (<-done == nil) == (<-done == nil) {
 		t.Fatal("expected one successful init")
@@ -92,7 +92,7 @@ func TestForceBackup(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "current")
 	t.Setenv("ASTAREX_HOME", home)
-	if err := cmdInit(ctx, nil); err != nil {
+	if err := initLegacyTest(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	c, _, err := loadLocalClient()
@@ -107,7 +107,7 @@ func TestForceBackup(t *testing.T) {
 	if err = os.WriteFile(pw, []byte("private test passphrase"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = cmdInit(ctx, []string{"--force", "--backup-password-file", pw}); err != nil {
+	if err = initLegacyTest(ctx, []string{"--force", "--backup-password-file", pw}); err != nil {
 		t.Fatal(err)
 	}
 	matches, _ := filepath.Glob(home + ".backup-*")
@@ -164,7 +164,7 @@ func TestForceBackup(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(axHomeDir(), "master.key"), old, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if cmdInit(ctx, []string{"--force"}) == nil {
+	if initLegacyTest(ctx, []string{"--force"}) == nil {
 		t.Fatal("reset incomplete directory")
 	}
 }
@@ -173,7 +173,7 @@ func TestEncryptedFileAndDirectory(t *testing.T) {
 	ctx := context.Background()
 	home := t.TempDir()
 	t.Setenv("ASTAREX_HOME", home)
-	if err := cmdInit(ctx, nil); err != nil {
+	if err := initLegacyTest(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
 	src := filepath.Join(t.TempDir(), "input")

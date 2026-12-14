@@ -37,8 +37,14 @@ func main() {
 
 	var err error
 	switch cmd {
+	case "key":
+		err = cmdKey(ctx, args)
 	case "r2":
 		err = cmdR2(ctx, args)
+	case "meta":
+		err = cmdMeta(ctx, args)
+	case "recover":
+		err = cmdRecover(ctx, args)
 	case "restore":
 		err = cmdRestore(args)
 	case "init":
@@ -82,6 +88,10 @@ func main() {
 		err = cmdGet(ctx, args)
 	case "put":
 		err = cmdPut(ctx, args)
+	case "pull":
+		err = cmdPull(ctx, args)
+	case "push":
+		err = cmdPush(ctx, args)
 	case "rm":
 		err = cmdRM(ctx, args)
 	case "locate":
@@ -127,8 +137,15 @@ func printUsage() {
 
 Usage:
   ax init [--force] [--user <name>] [--domain <domain>]   Initialize local Astarex node & default account
+  ax init --key-password-file PATH             Read master password from a protected file instead of prompting
   ax init --r2-bucket NAME [--r2-account-id ID]  New R2 primary + local vault backup
   ax r2 check --bucket NAME [--account-id ID]    Write, verify and delete a temporary R2 probe
+  ax meta sync                             Sync encrypted account metadata to primary pool
+  ax key protect [--key-password-file PATH]   Encrypt a legacy master key and publish it to vault
+  ax recover --user NAME --r2-bucket NAME       Unlock remote key vault with master password and recover space
+  ax pull <ax://dir> <local-dir>                Download remote directory to local folder for editing
+  ax push [--encrypt] <local-dir> <ax://dir>    Atomically push local folder back to Astarex
+  ax push --watch [--interval 10m] <local-dir> <ax://dir>  Periodically upload local changes
   ax restore <backup-dir>                       Restore an encrypted backup to the original missing home
   ax mkdir <ax://...>                           Keep a directory even when empty
   ax rmdir [-f] <ax://...>                      Empty only, -f removes subtree and prints snapshot ID
@@ -164,6 +181,10 @@ func loadLocalClient() (*fabric.FabricClient, uri.Config, error) {
 }
 
 func loadHome(home string) (*fabric.FabricClient, uri.Config, error) {
+	return loadHomeWithKey(home, nil)
+}
+
+func loadHomeWithKey(home string, unlocked []byte) (*fabric.FabricClient, uri.Config, error) {
 	var conf homeConfig
 	var cfg uri.Config
 	b, err := os.ReadFile(filepath.Join(home, "config.json"))
@@ -188,13 +209,13 @@ func loadHome(home string) (*fabric.FabricClient, uri.Config, error) {
 			return nil, cfg, err
 		}
 	}
-	b, err = os.ReadFile(filepath.Join(home, "master.key"))
-	if err != nil {
-		return nil, cfg, err
-	}
-	encKey, err := hex.DecodeString(strings.TrimSpace(string(b)))
-	if err != nil || len(encKey) != 32 {
-		return nil, cfg, fmt.Errorf("invalid master.key")
+	encKey := unlocked
+	if encKey == nil {
+		encKey, err = readHomeMasterKey(home, cfg)
+		if err != nil {
+			return nil, cfg, err
+		}
+		defer clear(encKey)
 	}
 
 	var credentials map[string]fabric.PoolCredential
@@ -304,6 +325,8 @@ func backupHome(ctx context.Context, home, passwordFile string) error {
 func cmdInit(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	passwordFile := fs.String("backup-password-file", "", "Read backup passphrase from a protected file")
+	keyPasswordFile := fs.String("key-password-file", "", "Read master password from a protected file")
+	legacyKey := fs.Bool("legacy-plaintext-key", false, "Create a legacy plaintext master key (compatibility only)")
 	force := fs.Bool("force", false, "Back up a valid, offline home before initializing a new one")
 	user := fs.String("user", "default", "Default local username")
 	domain := fs.String("domain", "local", "Default domain")
@@ -321,6 +344,9 @@ func cmdInit(ctx context.Context, args []string) error {
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected init arguments")
+	}
+	if *legacyKey && *keyPasswordFile != "" {
+		return errors.New("--legacy-plaintext-key cannot be combined with --key-password-file")
 	}
 	cfg := uri.Config{DefaultDomain: strings.ToLower(*domain), CurrentUser: *user}
 	if err := validateIdentity(cfg); err != nil {
@@ -357,6 +383,13 @@ func cmdInit(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	var keyPassword string
+	if !*legacyKey {
+		keyPassword, err = masterPassword(*keyPasswordFile, true)
+		if err != nil {
+			return err
+		}
+	}
 	conf := homeConfig{Config: cfg}
 	var endpoint string
 	if r2 {
@@ -386,8 +419,18 @@ func cmdInit(ctx context.Context, args []string) error {
 	}
 
 	encKey := make([]byte, 32)
-	_, _ = rand.Read(encKey)
-	if err := createFile(filepath.Join(home, "master.key"), []byte(hex.EncodeToString(encKey)), 0o600); err != nil {
+	if _, err := rand.Read(encKey); err != nil {
+		return err
+	}
+	defer clear(encKey)
+	keyBlob := []byte(hex.EncodeToString(encKey))
+	if !*legacyKey {
+		keyBlob, err = sealMasterKey(encKey, keyPassword, cfg)
+		if err != nil {
+			return err
+		}
+	}
+	if err := createFile(filepath.Join(home, "master.key"), keyBlob, 0o600); err != nil {
 		return err
 	}
 
@@ -443,7 +486,7 @@ func cmdInit(ctx context.Context, args []string) error {
 		return err
 	}
 
-	client, _, err := loadHome(home)
+	client, _, err := loadHomeWithKey(home, encKey)
 	if err != nil {
 		return err
 	}
@@ -455,9 +498,14 @@ func cmdInit(ctx context.Context, args []string) error {
 	if err = os.Remove(marker); err != nil {
 		return err
 	}
+	if bootKey, bootErr := publishMetadataWithKey(ctx, home, encKey, keyBlob); bootErr != nil {
+		return fmt.Errorf("account initialized, but remote metadata/key publication failed; retry ax meta sync: %w", bootErr)
+	} else if r2 {
+		fmt.Fprintf(os.Stderr, "Published encrypted account metadata -> %s\n", bootKey)
+	}
 	fmt.Fprintln(os.Stderr, "Index metadata is encrypted. File contents, including /.agents, are unencrypted by default. Use ax put --encrypt for private data.")
 	if r2 {
-		fmt.Fprintln(os.Stderr, "Keep a protected offline copy of this home. R2 alone cannot restore your keys, account configuration or local vault backup.")
+		fmt.Fprintln(os.Stderr, "Keep your master password and R2 access configuration available. Remote recovery cannot restore data that exists only in a lost local pool.")
 	}
 	fmt.Printf("Initialized Astarex at %s\n", home)
 	fmt.Printf("Default account: ax://%s@%s/ (user_hash=%s, home_pool=%s)\n", *user, *domain, rec.UserHash[:12], rec.HomePoolID)
@@ -558,7 +606,19 @@ func cmdPut(ctx context.Context, args []string) error {
 	if err := put(ctx, args[1], bytes.NewReader(dataBytes), int64(len(dataBytes))); err != nil {
 		return err
 	}
-	fmt.Printf("Uploaded %d bytes -> %s\n", len(dataBytes), args[1])
+	summary := fmt.Sprintf("Uploaded %d bytes -> %s", len(dataBytes), args[1])
+	if info, statErr := c.Stat(ctx, args[1]); statErr == nil {
+		summary += fmt.Sprintf(" (layout=%s, encrypted=%v", info.Layout, info.Encrypted)
+		if hint, locErr := c.Locate(ctx, args[1]); locErr == nil && len(hint.Distribution) > 0 {
+			locs := make([]string, 0, len(hint.Distribution))
+			for k := range hint.Distribution {
+				locs = append(locs, k)
+			}
+			summary += fmt.Sprintf(", data_pools=%v", locs)
+		}
+		summary += ")"
+	}
+	fmt.Println(summary)
 	return nil
 }
 

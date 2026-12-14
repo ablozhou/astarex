@@ -107,7 +107,7 @@ func TestR2Home(t *testing.T) {
 		t.Fatal(err, len(m.objects))
 	}
 	args := []string{"--r2-bucket", "ax-test", "--user", "andy", "--domain", "test.local"}
-	if err := cmdInit(ctx, args); err != nil {
+	if err := initLegacyTest(ctx, args); err != nil {
 		t.Fatal(err)
 	}
 	c, _, err := loadLocalClient()
@@ -184,7 +184,7 @@ func TestR2Home(t *testing.T) {
 	}); err != nil || !backup {
 		t.Fatal("local backup", err)
 	}
-	if err = cmdInit(ctx, []string{"--force"}); err == nil {
+	if err = initLegacyTest(ctx, []string{"--force"}); err == nil {
 		t.Fatal("cloud home reset")
 	}
 	configPath := filepath.Join(axHomeDir(), "config.json")
@@ -206,7 +206,7 @@ func TestR2Home(t *testing.T) {
 	t.Setenv("ASTAREX_R2_ACCOUNT_ID", accountID)
 	t.Setenv("ASTAREX_HOME", t.TempDir())
 	before := m.calls
-	if err = cmdInit(ctx, args); err == nil || !strings.Contains(err.Error(), "already exists") || m.calls != before+1 {
+	if err = initLegacyTest(ctx, args); err == nil || !strings.Contains(err.Error(), "already exists") || m.calls != before+1 {
 		t.Fatal("existing remote root", err)
 	}
 	if files, e := os.ReadDir(axHomeDir()); e != nil || len(files) > 0 {
@@ -224,18 +224,18 @@ func TestR2Preflight(t *testing.T) {
 		{"--r2-bucket", "ax-test", "--r2-account-id", "other.example.org/"},
 		{"--r2-bucket", ""},
 	} {
-		if cmdInit(ctx, args) == nil {
+		if initLegacyTest(ctx, args) == nil {
 			t.Fatal("unexpected success", args)
 		}
 	}
 	t.Setenv("ASTAREX_R2_SECRET_ACCESS_KEY", "")
 	args := []string{"--r2-bucket", "ax-test"}
-	if cmdInit(ctx, args) == nil || m.calls != 0 {
+	if initLegacyTest(ctx, args) == nil || m.calls != 0 {
 		t.Fatal("unconfigured credentials caused HTTP calls")
 	}
 	t.Setenv("ASTAREX_R2_SECRET_ACCESS_KEY", "mock-secret")
 	m.ignoreConditions = true
-	if cmdInit(ctx, args) == nil || len(m.objects) != 0 {
+	if initLegacyTest(ctx, args) == nil || len(m.objects) != 0 {
 		t.Fatal("broken CAS or leaked probe")
 	}
 	if files, e := os.ReadDir(axHomeDir()); e != nil || len(files) > 0 {

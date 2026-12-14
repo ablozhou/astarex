@@ -113,24 +113,50 @@ func (s *S3Adapter) putWithHeaders(ctx context.Context, key string, r io.Reader,
 		return "", fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
+		_, _ = io.Copy(io.Discard, resp.Body)
 		return strings.Trim(resp.Header.Get("ETag"), "\""), nil
 	case http.StatusPreconditionFailed:
+		_, _ = io.Copy(io.Discard, resp.Body)
 		if extra["If-None-Match"] == "*" {
 			return "", ErrAlreadyExists
 		}
 		return "", ErrPreconditionFailed
 	case http.StatusConflict:
+		_, _ = io.Copy(io.Discard, resp.Body)
 		if extra["If-Match"] != "" {
 			return "", ErrPreconditionFailed
 		}
 		return "", ErrAlreadyExists
 	default:
+		detail := readS3ErrorDetail(resp.Body)
+		if detail != "" {
+			return "", fmt.Errorf("store/s3: PUT %s failed with status %d (%s)", key, resp.StatusCode, detail)
+		}
 		return "", fmt.Errorf("store/s3: PUT %s failed with status %d", key, resp.StatusCode)
 	}
+}
+
+type s3ErrorXML struct {
+	Code    string `xml:"Code"`
+	Message string `xml:"Message"`
+}
+
+func readS3ErrorDetail(r io.Reader) string {
+	b, err := io.ReadAll(io.LimitReader(r, 4096))
+	if err != nil || len(b) == 0 {
+		return ""
+	}
+	var e s3ErrorXML
+	if err := xml.Unmarshal(b, &e); err == nil && (e.Code != "" || e.Message != "") {
+		if e.Message != "" {
+			return e.Code + ": " + e.Message
+		}
+		return e.Code
+	}
+	return strings.TrimSpace(string(b))
 }
 
 func (s *S3Adapter) GetChunk(ctx context.Context, key string) (io.ReadCloser, ChunkMeta, error) {

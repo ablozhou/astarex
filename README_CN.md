@@ -25,6 +25,21 @@ Astarex 将本地设备、家用 NAS 与多云存储池化为无需自建服务�
 
 ---
 
+## 目录上传与下载
+
+新账户默认设置主密码，本地和远端 vault 保存加密主密钥。旧账户用 `ax key protect` 迁移；新设备通过 `ax recover` 输入密码并提供存储配置恢复。详见[密钥说明](docs/KEYS_CN.md)和[实施路线](docs/ROADMAP_CN.md)。
+
+```sh
+ax push ./project ax://~/project
+ax push --encrypt ./private ax://~/private
+ax pull ax://~/project ./project-copy
+ax push --watch --interval 10m ./project ax://~/project
+```
+
+`--watch` 在启动时同步一次，之后默认每 10 分钟检查本地内容，仅上传新增或内容变化的文件及新目录。用 `--interval 30s`、`5m` 或 `1h` 调整周期，可与 `--encrypt` 同用。失败后下一周期重试；无变化不提交。本地删除不会删除远端副本，远端修改也不会自动拉取。命令需保持运行，按 `Ctrl+C` 停止；重启后会重新全量上传。每次检查会读取本地文件计算哈希，权限及时间戳变化不触发上传。
+
+递归复制源目录的**内容**到目标目录，包含隐藏文件和空目录。同名文件会被覆盖，目标中独有的内容会保留。`push` 将文件和目录作为一次原子提交发布，遇到符号链接或特殊文件会报错。`pull` 在每个文件下载成功后才替换原文件，整个目录的下载不是原子操作。不保留权限和时间戳。显式目录需要 AXM1 账户（新账户默认使用）。目前上传会将文件内容缓存在内存中，请为整个上传目录预留足够内存。
+
 ## 为什么会有 Astarex？
 
 ### 项目背景
@@ -103,3 +118,5 @@ ax get ax:///docs/hello.txt
 | 系统架构、协议规范与 Go 接口 | [Architecture](docs/ARCHITECTURE.md) | [系统架构文档](docs/ARCHITECTURE_CN.md) |
 | Orbit（基于不可变拓扑的对象路由） | [Orbit](docs/ORBIT.md) | [Orbit 算法文档](docs/ORBIT_CN.md) |
 | CLI 命令详解、MCP 调试与测试指南 | [Developer Guide](docs/DEV_GUIDE.md) | [开发与测试指南](docs/DEV_GUIDE_CN.md) |
+| Cloudflare R2 实测与验证步骤 | [R2 Testing](docs/R2_TESTING.md) | [R2 实测指南](docs/R2_TESTING_CN.md) |
+| 常见问题解答 | [FAQ](docs/FAQ.md) | [常见问题](docs/FAQ_CN.md) |

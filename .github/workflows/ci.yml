@@ -5,6 +5,7 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -17,8 +18,13 @@ jobs:
         shell: bash
         run: |
           set -eu
-          git ls-files --error-unmatch cmd/ax/main.go
-          test -z "$(gofmt -l cmd pkg)"
+          git ls-files --error-unmatch cmd/ax/main.go > /dev/null
+          unformatted=$(gofmt -l cmd pkg)
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt -w on the following files:"
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
           go mod verify
           go vet ./...
       - run: go test -count=1 ./...
@@ -29,7 +35,10 @@ jobs:
         run: |
           set -eu
           go build -o ax.exe ./cmd/ax
-          export ASTAREX_HOME="$(mktemp -d)"
+          tmp=$(mktemp -d)
+          export ASTAREX_HOME="$tmp/home"
+          export ASTAREX_KEY_PASSWORD_FILE="$tmp/password"
+          printf '%s\n' 'astarex-smoke-test-only' > "$ASTAREX_KEY_PASSWORD_FILE"
           ./ax.exe init --user andy --domain local
           echo "Hello Astarex" > expected
           ./ax.exe put - ax:///docs/hello.txt < expected

@@ -56,7 +56,7 @@ export ASTAREX_HOME="$(mktemp -d)"
 | `ax token issue` | 签发限时、最小权限的 Ed25519 UCAN 能力令牌。 | `ax token issue --with "ax://andy@local/docs/*" --can ax/read --ttl 10m` |
 | `ax mcp serve` | 启动内置 MCP 工具服务（支持 `stdio` 或 HTTP POST）。 | `ax mcp serve --http 127.0.0.1:8090` |
 
-> **单机路径简写说明**：当 `default_domain = local` 时，`ax:///...`、ax://~/... 与 `ax://<user>@local/...` 均指向当前本地用户空间。
+> **单机路径简写与 `--user` 说明**：`--user` 是 **Astarex 自己的逻辑用户名**（与操作系统用户名或云存储账号无关），用于在存储池内按 `index/<user_hash>/` 隔离空间。当 `default_domain = local` 时，`ax:///...`、`ax://~/...` 与 `ax://<user>@local/...` 均指向当前本地用户空间。
 
 ---
 

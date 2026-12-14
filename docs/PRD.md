@@ -186,6 +186,8 @@ flowchart TD
 * Real-time collaborative character-level document editing (e.g., Google Docs CRDTs).
 
 ### 9.2 Phased Roadmap
+
+See the [implementation status and next steps (Chinese)](ROADMAP_CN.md) for Phase 1 completion and remaining work: password-wrapped keys, remote metadata, demand-loaded caches and offline consistency.
 * **Phase 1 — Core Kernel & Personal Hybrid MVP (`ax` CLI + MCP):** Implement `ax://` parser, `.well-known/starmap.json` loader, `Orbit` routing, `S3Adapter` + `LocalFSAdapter`, 3-tier adaptive chunking/packing, CAS-versioned User Index, `policy.yaml` encryption/TTL, `Locate()`, and built-in MCP Server.
 * **Phase 2 — Multi-Device Mounts & Rclone Bridge:** Add Linux/macOS/Windows FUSE mounts with capability-to-POSIX permission projection, `RcloneAdapter` (70+ cloud drives/NAS), Passthrough External Mounts, and the stateless HTTPS Edge Gateway for `/public/` homepages.
 * **Phase 3 — Mobile SDK, Operator Mode & Enterprise Federation:** Export mobile libraries (`gomobile`) for iOS FileProvider / Android SAF, add optional lightweight index-update push notifications, S3-compatible Northbound Gateway, and multi-user OIDC/LDAP identity mapping.
