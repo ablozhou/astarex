@@ -157,6 +157,8 @@ flowchart TD
 
 ### 6.8 Knowledge Collections, Vectors and Long-Term Memory (Planned)
 
+The [implemented subset](RAG.md) includes text collections, revision checks, incremental full-text indexing and retrieval adapters. Reuse indexes across processes. Repeated searches on unchanged collections must skip tokenization and index writes. A single source edit updates only that source. Apply removals and revocations before ranking.
+
 Astarex offers optional collection, index and memory interfaces over `ax://` files. Each collection has an identity, scope and revision for personal, project or organizational use. Basic reads, writes and full-text search can run on LocalFS without a server, vector database or model account. Ordinary files need no registration.
 
 * **FR-8.1 Sources and revisions.** Accept original files, UTF-8 text, structured metadata and existing `ax://` references. Preserve original formats, source IDs, source versions and import times. Update incrementally by collection and source ID. Retrying an unchanged revision must not duplicate records. Keep imported versions when an external directory becomes unavailable.
@@ -179,6 +181,12 @@ Astarex offers optional collection, index and memory interfaces over `ax://` fil
 
 * **FR-8.10 Database sync.** Persist consistent snapshots to object storage for local use on other devices. Sync changed SQLite snapshot blocks or vector delta shards and deletion records. Start with one writer and multiple readers. Preserve the previous complete version through interruptions.
 
+* **FR-8.11 Scheduled sync.** [Sync jobs](SYNC.md) cover directories and SQLite with explicit push or pull, one-shot and per-job watch intervals, failure isolation and restore by version to a new file. All remote paths go through Fabric with the current account and pool policy. Database content and manifests require encryption. Vector adapters follow the [roadmap](SYNC_ROADMAP.md).
+
+* **FR-8.12 Model selection (planned).** Each collection may register multiple vector spaces and select its active space. The caller configures and runs the embedding model. Astarex validates writes and queries against the space definition. A model-only change preserves originals, selected text, segments and full-text indexes. Text-only collections require no model.
+
+* **FR-8.13 Accounts and tenants (planned).** Keep one active account per personal client home. Deliver account selection separately from enterprise tenancy. Enterprise services validate the origin, tenant, principal and resource ownership per request. Sharing across users requires explicit authorization. Scope text and vector indexes, caches, pending data and restore targets consistently.
+
 #### 6.8.1 Acceptance by priority
 
 | Priority | Test | Expected result |
@@ -189,6 +197,8 @@ Astarex offers optional collection, index and memory interfaces over `ax://` fil
 | P0 | Grant two principals access to disjoint sources. Search for the same term and attempt cross-scope fetches. | Counts, titles, excerpts and citations reveal no other source. Unauthorized reads fail. |
 | P1 | Write a vector for a non-text file, query neighbors and delete the file. | The query returns the authorized file revision and excludes it after deletion. |
 | P1 | Switch embedding model versions, interrupt the index rebuild and resume. | Full-text search remains available. Vector versions stay separate. Hybrid hits resolve to the same source revision after rebuild. |
+| P1 | Query one collection with two models of equal dimension in separate spaces. | Reject incompatible query vectors. Keep the old space active until cutover. Reuse unchanged segments and full-text indexes. |
+| Enterprise | Create identically named accounts and collections in separate domains or tenants. Alternate queries, reuse caches and attempt cross-tenant restore. | Exclude unauthorized content from candidates, counts and cached results. Reject writes to another tenant's restore target. |
 | P1 | Interrupt a vector batch write, evict the cache and restart. | Accepted batches resume without duplicate publication. No manifest references a partially uploaded shard. |
 | P2 | Reconnect two devices after offline edits to the same memory. | Report a conflict and preserve both edits. Unresolved copies stay out of recall. |
 | P2 | After the first sync, change a few pages or append a vector shard. Interrupt and resume a download. | Reuse unchanged blocks. Transfer only new or changed data and manifests. Readers retain the previous version until the verified snapshot matches the writer. |

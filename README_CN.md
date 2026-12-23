@@ -27,6 +27,10 @@ Astarex 将本地设备、家用 NAS 与多云存储池化为无需自建服务�
 
 ## 目录上传与下载
 
+[知识检索与第三方 RAG 接入](docs/RAG_CN.md)使用 `ax kb`。本机 SQLite FTS5 索引跨进程复用，按来源修订增量更新。
+
+多个定时任务或运行中的 SQLite 数据库请看[同步与版本恢复](docs/SYNC_CN.md)。`ax sync run --config sync.yaml` 执行一次，加 `--watch` 按各任务间隔常驻。
+
 新账户默认设置主密码，本地和远端 vault 保存加密主密钥。旧账户用 `ax key protect` 迁移；新设备通过 `ax recover` 输入密码并提供存储配置恢复。详见[密钥说明](docs/KEYS_CN.md)和[实施路线](docs/ROADMAP_CN.md)。
 
 ```sh
@@ -116,6 +120,7 @@ ax get ax:///docs/hello.txt
 | --- | --- | --- |
 | 产品愿景、痛点场景与演进路线 | [PRD](docs/PRD.md) | [产品需求文档](docs/PRD_CN.md) |
 | 保存、校订、检索及清理资料 | [Document management](docs/KNOWLEDGE.md) | [资料管理指南](docs/KNOWLEDGE_CN.md) |
+| 定时同步目录与 SQLite | [Sync](docs/SYNC.md) · [Roadmap](docs/SYNC_ROADMAP.md) | [同步](docs/SYNC_CN.md) · [路线图](docs/SYNC_ROADMAP_CN.md) |
 | 系统架构、协议规范与 Go 接口 | [Architecture](docs/ARCHITECTURE.md) | [系统架构文档](docs/ARCHITECTURE_CN.md) |
 | Orbit（基于不可变拓扑的对象路由） | [Orbit](docs/ORBIT.md) | [Orbit 算法文档](docs/ORBIT_CN.md) |
 | CLI 命令详解、MCP 调试与测试指南 | [Developer Guide](docs/DEV_GUIDE.md) | [开发与测试指南](docs/DEV_GUIDE_CN.md) |

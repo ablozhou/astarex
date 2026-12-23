@@ -333,7 +333,9 @@ For restricted agents, a trusted `ax mcp serve` process holds backend credential
 
 ### 4.5 Knowledge and Memory Interfaces (Planned)
 
-These optional SDK contracts implement the goals in [PRD section 6.8](PRD.md#68-knowledge-collections-vectors-and-long-term-memory-planned). They are not available as Go APIs, CLI commands or MCP tools yet. The modules reuse Fabric files, account commits, policies and snapshots. Ordinary paths, `ChunkStoreSPI` and Orbit placement remain unchanged. A single host can use in-process retrieval and LocalFS without a daemon. Callers supply text, location mappings and vectors. The storage core neither invokes inference services nor executes instructions stored in records.
+The [implemented subset](RAG.md) covers UTF-8 collections, scoped MCP tools, persistent local FTS5 retrieval, pluggable ranking and optional host-supplied generation. The following sections describe the target contracts in [PRD section 6.8](PRD.md#68-knowledge-collections-vectors-and-long-term-memory-planned). The initial implementation stores the encrypted manifest beside the sources under the collection's `.astarex/` for a single guarded prefix commit. It derives passage boundaries locally. Vector and memory interfaces remain planned.
+
+The default `rag.IndexedRetriever` reconciles allowed source IDs and revisions in one SQLite transaction. Only changes invoke the passage loader. A query against an unchanged index performs no indexing writes. Search verifies candidate passage IDs against the current Fabric revision and authorization. The separate stateless `rag.Retriever` interface is opt-in and sends the complete allowed corpus per query. A trusted Go caller may provide `rag.Generator` to produce answers with validated citations.
 
 #### 4.5.1 Namespace and data ownership
 
@@ -346,17 +348,45 @@ These optional SDK contracts implement the goals in [PRD section 6.8](PRD.md#68-
 
 These proposed logical roots are separate from the local configuration directory `~/.astarex`. Canonicalize paths, reject overlaps and exclude internal data from recursive imports. The built-in `vault` policy applies to `/agents`. A custom root requires its own explicit policy. Deny restricted principals direct access to the internal root. Device caches stay local. Eviction must preserve durable records, pending writes and recovery manifests.
 
+**Current client.** Multiple OS users can share one installed `ax` binary. Each invocation loads one default domain, current account and master key from one `ASTAREX_HOME` (default `~/.astarex`). All jobs within one `ax sync run` process use that account. Personal and work accounts can run in separate processes with private homes and credentials. The environment variable selects a directory. OS permissions govern access to it. The current client has no per-request tenant selection.
+
+**Domains, tenants and users (planned).** Identify a personal collection by `(origin, owner, collection_id)`. Use the canonical Fabric domain and explicit port for `origin` and the canonical resource account for `owner`. Enterprise services extend this to `(origin, tenant_id, owner, collection_id)`. One domain may host multiple organizations and a principal may join several. Team collections use a team owner ID and remain shared across readers. Verify membership in the active tenant and access to the resource. Bind distinct keys, storage roots and client contexts. Never change process-wide `ASTAREX_HOME` to switch request identities.
+
+The trusted host expands `ax://~/`, resolves ownership and selects permitted shards using the authenticated caller and grants. Shared reads retain the owner's namespace. Tenant IDs, usernames, collection names and vector space IDs in requests never grant access.
+
+Separate local database directories by origin and owner by default. Bind text indexes, vector tables, caches, pending batches and restore targets to that identity. Further separate vector indexes by collection, protection boundary and vector space. Shared engines must restrict candidates before Top-K selection. Use separate partitions if they cannot enforce this. Recheck access when fetching content and returning hits. Never reuse decrypted query results across accounts.
+
+`user_hash` covers only the canonical account name. When domains with identically named accounts share infrastructure, give each domain a separate bucket or storage root to avoid collisions under the existing `index/<user_hash>/` path. A domain column in a vector table cannot prevent storage root collisions.
+
 #### 4.5.2 Versioned data contracts
 
 | Object | Key fields | Constraints |
 | --- | --- | --- |
-| Collection manifest | `schema_version, collection_id, revision, scope, entries, index_refs` | Address by canonical account and collection ID. Track active record revisions and index references. Reject writes on unknown major versions. |
+| Collection manifest | `schema_version, origin, tenant_id, owner, collection_id, revision, scope, entries, vector_spaces, active_vector_space, index_refs` | Omit the tenant in personal mode and require a verified tenant in enterprise mode. Validate origin, owner and collection identity. Track active record revisions, vector space definitions and index references. Reject writes on unknown major versions. |
 | Source | `source_id, source_uri, source_version, text_uri, revision, tags, imported_at` | Keep stable identity separate from content version. Import external originals or pin a readable historical version. Never redirect a broken citation to the latest revision. |
 | Text segment | `segment_id, source_id, revision, splitter_version, start, end, locator` | Use UTF-8 byte offsets `[start,end)` on character boundaries in normalized text. Optional locators include pages, paragraphs or time ranges. Logical segments are independent of physical Chunks and Packs. |
-| Vector | `vector_id, target_ref, model_id, model_version, dimensions, metric, vector_ref` | Bind `target_ref` to a specific file, segment or record revision. Match model, version, dimension and metric within a vector space. Reject mismatched dimensions and non-finite values. |
+| Vector | `vector_id, target_ref, vector_space_id, vector_ref` | Bind `target_ref` to a specific file, segment or record revision. Validate input against the immutable space definition in the manifest. Reject unknown spaces, mismatched dimensions and non-finite values. |
 | Memory | `memory_id, scope, revision, value, source_refs, state, valid_from, expires_at, supersedes` | Allow standalone records and multiple sources. Recall only valid `active` revisions. Preserve supersession history. Forget markers retain only the information needed to suppress older revisions. |
 
 Treat text, the only copy of a caller-supplied vector, manifests and memory records as durable data. Inverted and nearest-neighbor indexes can be rebuilt from retained inputs. If vectors were discarded, callers must resupply them before a rebuild. Persist indexes as immutable shards and manifests. Keep live database files and locks local.
+
+**Per-collection embedding configuration (planned).** This illustrative collection manifest fragment uses an example model ID. The transfer scheduler does not read these fields from `sync.yaml`.
+
+```yaml
+collection_id: specs
+active_vector_space: v1
+vector_spaces:
+  v1:
+    model_id: example/multilingual
+    model_version: "2026-01"
+    dimensions: 768
+    metric: cosine
+    normalization: l2
+```
+
+Text-only collections can omit vector settings. The caller configures the runtime, endpoint and credentials, generating document vectors and compatible query vectors. Only reproducible space definitions belong in the manifest. Writes and queries supply a `vector_space_id`. Check the model, revision, dimensions, metric and normalization. Equal dimensions do not establish compatibility across models. If a model uses different document and query encoders, pin their pairing in the same space definition.
+
+Register a new space when changing models. Build its vectors alongside the existing space over the same active inputs and check coverage before switching `active_vector_space` through a conditional manifest commit. Keep the old space active until success. When only the database engine changes, retained compatible vectors can rebuild the index directly.
 
 #### 4.5.3 Operations and results
 
@@ -386,13 +416,13 @@ These proposed logical paths are relative to `ax://~/`. For collection `specs` a
 
 The source revision `r3`, collection generation `g7` and vector space ID `v1` change independently. New manifests can reuse unchanged shards. Changing only the embedding model preserves originals, cleaned text, segments and the full-text index. Text or splitter changes invalidate affected segments and vectors. Retained snapshots may still reference previous versions.
 
-**Local workspace.** These paths reside in private device storage outside `ax://`. Exclude them from directory imports, remote sync and snapshots.
+**Local workspace.** Resolve the paths below under private device storage at `<origin_id>/<owner_id>/`, or a separate enterprise root at `<origin_id>/<tenant_id>/<owner_id>/`. Use filesystem-safe identifiers. These paths reside outside `ax://`. Exclude them from directory imports, remote sync and snapshots.
 
 | Relative path | Purpose | Eviction |
 | --- | --- | --- |
 | `tmp/<job_id>/` | Parser scratch, embedding batch inputs, unverified responses and sorting runs. Prefer memory. | Clean up after success or cancellation. After a crash, remove only inactive files no longer required for resumption. |
 | `pending/<job_id>/` | Accepted vector batches, request IDs, input revisions and progress required for durable retries. | Persist before acknowledging acceptance. On restart, reconcile published commits and resume. Remove only after commit and required replica confirmation or explicit abandonment. Exclude from cache eviction. |
-| `cache/<account>/<collection>/<generation>/` | Read-only shards and indexes that can be fetched or rebuilt. | Evict by capacity. Recheck revisions, access and expiration on reads. |
+| `cache/<collection>/<generation>/` | Read-only shards and indexes that can be fetched or rebuilt, partitioned by protection boundary and vector space. | Evict by capacity. Recheck revisions, access and expiration on reads. |
 
 Protect temporary and pending files according to source sensitivity. Restrict local access and encrypt according to policy. Log only job IDs, counts and error codes. Generate vectors only in an authorized processing environment. Astarex never automatically uploads text to embedding services.
 
@@ -417,7 +447,11 @@ If measured memory, cold download volume or P95 latency exceeds the target, an o
 3. **Rank and deduplicate.** Map both result lists to source revisions and keep each source's best rank per channel. Fuse using `sum(weight / (k + rank))` with one-based ranks, zero contribution from missing hits and a positive smoothing constant `k`. Use equal weights unless the query overrides them. Preserve authorized locations and break ties by stable ID. Keep raw BM25 and cosine scores separate.
 4. **Load on demand.** Select compatible immutable shards from the manifest, verify and decrypt them, then hand them to the engine. Small indexes may stay in memory. Scan large vector files in batches while maintaining top-K. Restore registered local index databases from consistent snapshots into protected device storage. The engine may use a page cache or read-only memory mapping. Bound disk cache and working memory, preserving durable copies on eviction. Exact scans can bound memory use but still read every eligible vector.
 
-#### 4.5.7 Database snapshots and incremental sync (planned)
+#### 4.5.7 Database snapshots and incremental sync
+
+See the [sync guide](SYNC.md) for implemented behavior. `cmd/ax` schedules YAML jobs and unlocks the local account. Directory jobs reuse push/pull. The independent `pkg/dbsync` core consumes a snapshot adapter and a conditional storage view. The SQLite adapter accesses local files only. Fabric's `PinEncryptedPrefix` pins the AXM1 index, root version and policy, using Orbit placement, encryption and directory CAS for publication. A dedicated prefix identifies one database. Its manifest references the parent manifest while the view retains the account root version. Pull reuses the previous complete local image. Partial download resume and vector shards are on the [roadmap](SYNC_ROADMAP.md).
+
+The target design follows. All remote I/O passes through Fabric. A future LanceDB adapter reads a pinned local file set and log adapters emit local deltas only. Exclude direct LanceDB S3 connections and replication to a separate Litestream backend.
 
 Object storage holds consistent versions. A database engine on a device or server executes queries. Any database file can be stored as an ordinary file. Enable database synchronization only for formats with known consistent export, verification and restore procedures. Today `ax push --watch` skips unchanged files using in-process content hashes. A restart resets its baseline. It guarantees neither within-file deltas nor transactional database consistency.
 

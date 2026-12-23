@@ -21,7 +21,7 @@ Check the original's `Encrypted` field with `ax stat`. New accounts encrypt inde
 
 ## 2. Decide what to edit
 
-The following knowledge management features are planned. Section 1 uses existing file commands. Collection ingestion, search, rebuild and cleanup interfaces are still in design.
+Use [ax kb](RAG.md) for managed UTF-8 text, incremental FTS5 search, version checks and third-party providers. The table below describes the broader planned workflow for binary originals, cleaning and curation.
 
 | Data | Suggested action | Important behavior |
 | --- | --- | --- |
@@ -31,7 +31,11 @@ The following knowledge management features are planned. Section 1 uses existing
 | `memories/`, `agents/` | View, update or export authorized records. | Manage expiration and forgetting separately. Deleting a file alone does not implement forgetting. |
 | `ax://~/.astarex/` | Inspect status and usage through management interfaces. | Contains manifests, segments, vectors and indexes. Never clear the entire directory as cache. Local configuration lives separately in `~/.astarex`. |
 
+See [architecture section 4.5.4](ARCHITECTURE.md#454-file-layout-from-source-to-vectors) for paths and retention rules for originals, extracted text, cleaned text, human revisions, segments, vectors, indexes and local scratch files. Embedding scratch stays local. Retain accepted pending batches until publication is confirmed or explicitly abandoned.
+
 ## 3. Control what is searchable (planned)
+
+Choose a model per collection or omit it for text-only search. The caller runs the model and the collection registers its [vector space definition](ARCHITECTURE.md#452-versioned-data-contracts). Today `ax sync` handles transfers only. It accepts no model settings in `sync.yaml`. Each process uses one account from `ASTAREX_HOME`. Use separate homes, credentials and local replica paths for personal and work accounts.
 
 1. **Include.** Choose a collection and stable source ID. Verify the original revision, processing status and access grants. Archive-only files do not need a content index.
 2. **Select.** Choose an original text, cleaned version or human revision. Compare the selected and indexed revisions after edits. Display coverage during updates and exclude stale hits from current results.
@@ -52,9 +56,9 @@ Review usage by category and estimated reclaimable space before cleanup. Avoid d
 
 ## 5. Use a database on another device
 
-**Today** you can store a complete, closed database, a consistent SQLite backup or a complete vector engine export as ordinary files. Keep live database directories outside `ax push --watch`. Copying only a live `.db` can omit committed transactions still in the WAL.
+For live SQLite, configure [database sync](SYNC.md). One writer runs `ax sync run --config sync.yaml --watch` to publish changed blocks of consistent snapshots through Fabric. Reader devices use separate pull jobs. After the first full transfer, they reuse verified blocks of the previous image and switch CURRENT after integrity checks.
 
-**Planned incremental sync** uses one writer and multiple readers. Start another device from a complete snapshot, then transfer only changed blocks or shards. Keep reading the previous version until the new one has downloaded and passed verification. Cloud storage retains immutable versions. Each device queries a local working copy. Concurrent writers require a database service with transaction coordination or record-level commits and conflict resolution.
+Use ordinary directory jobs or `ax push --watch` only for completed, consistent exports. Copying a live `.db` can miss committed WAL transactions. Native vector shard synchronization is planned. Concurrent writers require a database service with transaction coordination or record-level commits and conflict resolution.
 
 If SQLite holds only a rebuildable full-text index, sync the sources and manifests and rebuild locally on each device. When the database is the sole source of data, retain a recoverable consistent snapshot.
 

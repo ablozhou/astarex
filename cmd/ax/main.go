@@ -21,6 +21,7 @@ import (
 	"github.com/ablozhou/astarex/pkg/fabric"
 	"github.com/ablozhou/astarex/pkg/mcp"
 	"github.com/ablozhou/astarex/pkg/policy"
+	"github.com/ablozhou/astarex/pkg/rag"
 	"github.com/ablozhou/astarex/pkg/starmap"
 	"github.com/ablozhou/astarex/pkg/uri"
 )
@@ -37,6 +38,8 @@ func main() {
 
 	var err error
 	switch cmd {
+	case "kb":
+		err = cmdKB(ctx, args)
 	case "key":
 		err = cmdKey(ctx, args)
 	case "r2":
@@ -90,6 +93,8 @@ func main() {
 		err = cmdPut(ctx, args)
 	case "pull":
 		err = cmdPull(ctx, args)
+	case "sync":
+		err = cmdSync(ctx, args)
 	case "push":
 		err = cmdPush(ctx, args)
 	case "rm":
@@ -146,6 +151,9 @@ Usage:
   ax pull <ax://dir> <local-dir>                Download remote directory to local folder for editing
   ax push [--encrypt] <local-dir> <ax://dir>    Atomically push local folder back to Astarex
   ax push --watch [--interval 10m] <local-dir> <ax://dir>  Periodically upload local changes
+  ax sync run --config sync.yaml [--watch] [--job NAME]   Run directory and SQLite jobs once or periodically
+  ax sync restore [--version ID] <ax://prefix> <new-file>  Restore a SQLite snapshot without overwriting
+  ax kb create|add|list|index|rebuild|search|fetch|delete   Manage UTF-8 sources (see ax kb help)
   ax restore <backup-dir>                       Restore an encrypted backup to the original missing home
   ax mkdir <ax://...>                           Keep a directory even when empty
   ax rmdir [-f] <ax://...>                      Empty only, -f removes subtree and prints snapshot ID
@@ -160,7 +168,7 @@ Usage:
   ax rollback <ax://prefix> <snapshot-id>       Rollback subtree to snapshot
   ax starmap show [domain]                      Inspect verified StarMap topology
   ax token issue --with <uri> [--can ax/read]   Issue scoped UCAN capability token
-  ax mcp serve [--stdio | --http 127.0.0.1:8090]         Start built-in MCP tool server
+  ax mcp serve [--stdio | --http 127.0.0.1:8090] [--rag-url URL]   Start built-in MCP tool server
 `)
 }
 
@@ -731,6 +739,7 @@ func cmdMCP(ctx context.Context, args []string) error {
 		return fmt.Errorf("usage: ax mcp serve [--stdio | --http 127.0.0.1:8090] [--token <ucan>]")
 	}
 	fs := flag.NewFlagSet("mcp serve", flag.ExitOnError)
+	ragURL := fs.String("rag-url", "", "Send authorized plaintext to this trusted retrieval endpoint")
 	stdio := fs.Bool("stdio", false, "Use the standard input/output transport")
 	aud := fs.String("aud", "agent", "Expected final audience")
 	httpAddr := fs.String("http", "", "Listen address for HTTP POST (e.g. :8090)")
@@ -753,6 +762,12 @@ func cmdMCP(ctx context.Context, args []string) error {
 		return fmt.Errorf("invalid domain key")
 	}
 	srv := mcp.NewServer(c, cfg, *token)
+	if *ragURL != "" {
+		srv.Retriever, err = rag.NewHTTP(*ragURL, nil)
+		if err != nil {
+			return err
+		}
+	}
 	srv.TrustedIssuer = auth.IssuerID(ed25519.PrivateKey(raw).Public().(ed25519.PublicKey))
 	srv.ExpectedAudience = *aud
 	if *httpAddr != "" {

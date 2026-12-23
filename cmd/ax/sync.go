@@ -28,11 +28,14 @@ func cmdPull(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	rootAddr, err := uri.Parse(args[0], cfg)
+	return pullDirectory(ctx, c, cfg, args[0], args[1])
+}
+
+func pullDirectory(ctx context.Context, c *fabric.FabricClient, cfg uri.Config, remote, localRoot string) error {
+	rootAddr, err := uri.Parse(remote, cfg)
 	if err != nil {
 		return err
 	}
-	localRoot := args[1]
 	info, err := c.Stat(ctx, rootAddr.String())
 	if err != nil {
 		return err
@@ -123,7 +126,7 @@ func writePulledFile(root *os.Root, target string, src io.Reader) (int64, error)
 	if closeErr != nil {
 		return n, closeErr
 	}
-	return n, root.Rename(tmp, target)
+	return n, renameDownload(root, tmp, target)
 }
 
 func cmdPush(ctx context.Context, args []string) error {

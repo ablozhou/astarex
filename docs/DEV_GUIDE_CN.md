@@ -113,6 +113,10 @@ if ($LASTEXITCODE -ne 0) { throw "R2 initialization failed" }
 - R2 保存加密索引及默认单副本文件。文件内容默认明文，示例用 `--encrypt` 加密。vault 在本地另存恢复记录及所需数据。请另行加密备份整个本地目录，包括密钥、账号记录和签名拓扑。单凭 R2 凭据无法重建空间。
 - 此流程不迁移已有空间，不支持云端 `--force`。自动测试使用模拟服务，真实桶需另行验证。
 
+### 2.5 定时任务与数据库恢复
+
+通过[同步任务](SYNC_CN.md)共用一次账户解锁，调度目录和 SQLite。按实际路径修改[示例配置](../examples/sync.yaml)，执行 `ax sync run --config sync.yaml --job knowledge`。无新增写入时再次执行，确认传输块数为零。通过 `ax sync restore ax://~/databases/knowledge ./check.db` 恢复，核对应用查询结果后再启用 `--watch`。
+
 ## 3. 本地存储布局说明
 
 执行 `ax init` 后，`$ASTAREX_HOME` 目录结构如下：

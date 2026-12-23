@@ -115,6 +115,10 @@ if ($LASTEXITCODE -ne 0) { throw "R2 initialization failed" }
 - R2 holds the encrypted index and default single-copy files. File contents default to plaintext. The example opts into encryption. Vault recovery records and required data also go to the local backup pool. Keep a separate encrypted backup of the entire home including keys, account records and signed maps. R2 credentials alone cannot restore the space.
 - This flow creates new spaces only. Migration and cloud resets with `--force` are unsupported. Automated tests use a mock service. Verify live buckets separately.
 
+### 2.5 Scheduled jobs and database restore
+
+Use [sync jobs](SYNC.md) to schedule directories and SQLite with one unlocked client. Start with [sync.yaml](../examples/sync.yaml), adjust the paths, then run `ax sync run --config sync.yaml --job knowledge`. Check that a second run without writes transfers zero blocks. Exercise `ax sync restore ax://~/databases/knowledge ./check.db` and verify application queries before enabling `--watch`.
+
 ## 3. On-Disk Storage Layout
 
 After `ax init`, `$ASTAREX_HOME` contains:

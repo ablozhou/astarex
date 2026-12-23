@@ -1,0 +1,14 @@
+# Paths are relative to this file. Keep live databases outside notes/.
+jobs:
+  - name: notes
+    type: directory
+    direction: push
+    local: ./notes
+    remote: ax://~/documents/notes
+    interval: 10m
+  - name: knowledge
+    type: sqlite
+    direction: push
+    local: ./data/knowledge.db
+    remote: ax://~/databases/knowledge
+    interval: 2m

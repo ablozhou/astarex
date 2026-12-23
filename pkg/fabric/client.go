@@ -448,6 +448,10 @@ func (c *FabricClient) putBatch(ctx context.Context, files []BatchFile, encrypt 
 // PutTree merges files and explicit directories into one account in one atomic
 // commit. Existing entries absent from the upload are preserved.
 func (c *FabricClient) PutTree(ctx context.Context, files []BatchFile, directories []string, encrypt bool) error {
+	return c.putTree(ctx, files, directories, encrypt, nil)
+}
+
+func (c *FabricClient) putTree(ctx context.Context, files []BatchFile, directories []string, encrypt bool, view *PrefixView, remove ...string) error {
 	if len(files) == 0 && len(directories) == 0 {
 		return nil
 	}
@@ -499,21 +503,34 @@ func (c *FabricClient) PutTree(ctx context.Context, files []BatchFile, directori
 		dirs = append(dirs, addr)
 	}
 
-	mgr, sm, err := c.managerForAddress(ctx, firstAddr)
-	if err != nil {
-		return err
+	var mgr *index.Manager
+	var sm *starmap.StarMap
+	var baseRoot *index.RootPointer
+	var baseETag string
+	var baseTree *index.MemoryTree
+	var err error
+	if view == nil {
+		mgr, sm, err = c.managerForAddress(ctx, firstAddr)
+		if err != nil {
+			return err
+		}
+		baseRoot, baseETag, _, baseTree, err = mgr.LoadHead(ctx)
+		if err != nil {
+			return err
+		}
+	} else {
+		mgr, sm = view.manager, view.starMap
+		baseRoot, baseETag, baseTree = view.root, view.tag, view.tree
 	}
 	engine := c.opts.Policy
 	if c.useDefaults && mgr.MetadataFormat == index.MetadataFormat {
 		engine = policy.MetadataEngine()
 	}
-	baseRoot, baseETag, _, baseTree, err := mgr.LoadHead(ctx)
-	if err != nil {
-		return err
-	}
-
 	now := time.Now()
 	nextTree := baseTree.Clone()
+	for _, p := range remove {
+		delete(nextTree.Entries, p)
+	}
 	if len(dirs) > 0 && mgr.MetadataFormat != index.MetadataFormat {
 		return errors.New("fabric: explicit directories require AXM1")
 	}
@@ -548,6 +565,9 @@ func (c *FabricClient) PutTree(ctx context.Context, files []BatchFile, directori
 	packGroups := make(map[packGroupKey][]packItem)
 
 	for i, f := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		addr := parsed[i]
 		plain, err := io.ReadAll(f.Content)
 		if err != nil {
@@ -594,7 +614,9 @@ func (c *FabricClient) PutTree(ctx context.Context, files []BatchFile, directori
 				InlineBytes:    enc,
 			}
 
-		case len(plain) <= data.LargeFileThreshold:
+		// Stream guarded batches one object at a time instead of buffering
+		// all changed blocks of a large snapshot in the pack groups.
+		case view == nil && len(plain) <= data.LargeFileThreshold:
 			gk := packGroupKey{dir: path.Dir(addr.Path), polGroup: rule.GroupKey()}
 			packGroups[gk] = append(packGroups[gk], packItem{key: key, envelope: envelope, addr: addr, rule: rule, plain: plain})
 
@@ -727,6 +749,12 @@ func (c *FabricClient) PutTree(ctx context.Context, files []BatchFile, directori
 		}
 	}
 
+	if view != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return mgr.CommitDirectory(ctx, baseRoot, baseETag, baseTree, nextTree, sm.Version, "publish encrypted batch", view.prefix.Path)
+	}
 	_, _, err = mgr.CommitTree(ctx, baseRoot, baseETag, baseTree, nextTree, sm.Version, fmt.Sprintf("put %d file(s)", len(files)))
 	return err
 }

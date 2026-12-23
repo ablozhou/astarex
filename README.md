@@ -27,6 +27,10 @@ Astarex pools your local disks, home NAS, and cloud storage into one global spac
 
 ## Directory upload and download
 
+For [knowledge retrieval and third-party RAG](docs/RAG.md), use `ax kb`. Local SQLite FTS5 indexes persist across invocations and update by source revision.
+
+For multiple schedules or a live SQLite database, see [sync jobs and versioned restore](docs/SYNC.md). Run `ax sync run --config sync.yaml` once or add `--watch` for independent job intervals.
+
 New accounts prompt for a master password and keep the master key encrypted locally and in the remote key vault. Migrate old accounts with `ax key protect`; use `ax recover` with the password and storage configuration on a new device. See [key management](docs/KEYS.md) and [implementation status (Chinese)](docs/ROADMAP_CN.md).
 
 ```sh
@@ -117,6 +121,7 @@ Mobile access, homepages and compute placement above describe product goals. The
 | Test readiness and R2 setup | [R2 test walkthrough](docs/R2_TESTING.md) | [R2 配置与测试](docs/DEV_GUIDE_CN.md#24-cloudflare-r2) |
 | Product vision, use cases & roadmap | [PRD](docs/PRD.md) | [产品需求文档](docs/PRD_CN.md) |
 | Store, edit, find and clean up documents | [Document management](docs/KNOWLEDGE.md) | [资料管理指南](docs/KNOWLEDGE_CN.md) |
+| Schedule directory and SQLite transfers | [Sync](docs/SYNC.md) · [Roadmap](docs/SYNC_ROADMAP.md) | [同步](docs/SYNC_CN.md) · [路线图](docs/SYNC_ROADMAP_CN.md) |
 | System architecture, protocols & Go SPI | [Architecture](docs/ARCHITECTURE.md) | [系统架构文档](docs/ARCHITECTURE_CN.md) |
 | Orbit (Object Routing Based on Immutable Topology) | [Orbit](docs/ORBIT.md) | [Orbit 算法文档](docs/ORBIT_CN.md) |
 | CLI reference, MCP debugging & testing | [Developer Guide](docs/DEV_GUIDE.md) | [开发与测试指南](docs/DEV_GUIDE_CN.md) |

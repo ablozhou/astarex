@@ -14,12 +14,14 @@ import (
 
 	"github.com/ablozhou/astarex/pkg/auth"
 	"github.com/ablozhou/astarex/pkg/fabric"
+	"github.com/ablozhou/astarex/pkg/rag"
 	"github.com/ablozhou/astarex/pkg/uri"
 )
 
 // Server implements the Astarex MCP tool server (stdio and HTTP POST).
 // It enforces per-call UCAN authorization so restricted agents only receive authorized logical file contents.
 type Server struct {
+	Retriever        rag.Retriever // Host-selected, never set from tool arguments.
 	Client           fabric.Client
 	URIConfig        uri.Config
 	RootToken        string // Only used for stdio.
@@ -147,11 +149,15 @@ func (s *Server) HandleRequest(ctx context.Context, req rpcRequest, token string
 		}
 
 	case "tools/list":
+		defs := toolDefinitions()
+		if _, ok := s.Client.(*fabric.FabricClient); ok {
+			defs = append(defs, knowledgeTools()...)
+		}
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"tools": toolDefinitions(),
+				"tools": defs,
 			},
 		}
 
@@ -204,6 +210,8 @@ func (s *Server) CallTool(ctx context.Context, name string, rawArgs json.RawMess
 	}
 
 	switch name {
+	case "knowledge_ingest", "knowledge_list", "knowledge_search", "knowledge_fetch", "knowledge_delete":
+		return s.callKnowledge(ctx, name, rawArgs, claims)
 	case "ax_read":
 		var args struct {
 			URI    string `json:"uri"`
