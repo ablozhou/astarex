@@ -191,33 +191,33 @@ func TestAcceptance_ConcurrentCommitsAndMerge(t *testing.T) {
 	}
 }
 
-// Acceptance 3: Rollback /.agents/ preserves concurrent writes to /docs/.
+// Acceptance 3: Rollback /agents/ preserves concurrent writes to /docs/.
 func TestAcceptance_RollbackAgentsPreservesDocs(t *testing.T) {
 	ctx := context.Background()
 	env := setupEnv(t)
 	c := env.newClient(nil)
 
-	if err := c.Put(ctx, "ax://~/.agents/memory.json", bytes.NewBufferString(`{"clean":true}`), 14); err != nil {
+	if err := c.Put(ctx, "ax://~/agents/memory.json", bytes.NewBufferString(`{"clean":true}`), 14); err != nil {
 		t.Fatal(err)
 	}
-	snapID, err := c.Snapshot(ctx, "ax://~/.agents/")
+	snapID, err := c.Snapshot(ctx, "ax://~/agents/")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Poison .agents and concurrently write /docs/note.md
-	if err := c.Put(ctx, "ax://~/.agents/memory.json", bytes.NewBufferString(`{"poisoned":true}`), 17); err != nil {
+	// Poison agents and concurrently write /docs/note.md
+	if err := c.Put(ctx, "ax://~/agents/memory.json", bytes.NewBufferString(`{"poisoned":true}`), 17); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Put(ctx, "ax://~/docs/note.md", bytes.NewBufferString("keep-me"), 7); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := c.Rollback(ctx, "ax://~/.agents", snapID); err != nil {
+	if err := c.Rollback(ctx, "ax://~/agents", snapID); err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
 
-	if got := readAll(t, c, "ax://~/.agents/memory.json"); got != `{"clean":true}` {
+	if got := readAll(t, c, "ax://~/agents/memory.json"); got != `{"clean":true}` {
 		t.Fatalf("rolled back memory.json = %q, want clean", got)
 	}
 	if got := readAll(t, c, "ax://~/docs/note.md"); got != "keep-me" {
@@ -240,8 +240,8 @@ func TestAcceptance_VaultRecoveryFromBackupOnly(t *testing.T) {
 	env := setupEnv(t)
 	c := env.newClient(nil)
 
-	// /.agents is vault-class (replicas: 2, cross_cloud: true, recovery record on pool-b)
-	if err := c.Put(ctx, "ax://~/.agents/vault-secret.txt", bytes.NewBufferString("top-secret-vault"), 16); err != nil {
+	// /agents is vault-class (replicas: 2, cross_cloud: true, recovery record on pool-b)
+	if err := c.Put(ctx, "ax://~/agents/vault-secret.txt", bytes.NewBufferString("top-secret-vault"), 16); err != nil {
 		t.Fatalf("Put vault: %v", err)
 	}
 
@@ -250,7 +250,7 @@ func TestAcceptance_VaultRecoveryFromBackupOnly(t *testing.T) {
 		"pool-a": &downStore{},
 	})
 
-	recovered, err := recoveryClient.RecoverVaultFile(ctx, "ax://~/.agents/vault-secret.txt")
+	recovered, err := recoveryClient.RecoverVaultFile(ctx, "ax://~/agents/vault-secret.txt")
 	if err != nil {
 		t.Fatalf("RecoverVaultFile: %v", err)
 	}

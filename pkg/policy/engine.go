@@ -56,7 +56,7 @@ func DefaultEngine() *Engine {
 	e := &Engine{
 		Rules: []Rule{
 			{
-				Prefix:     "/.agents",
+				Prefix:     "/agents",
 				Class:      ClassVault,
 				Encryption: EncryptionE2E,
 				Replicas:   2,

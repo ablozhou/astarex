@@ -54,7 +54,7 @@ You can verify in three ways:
 Four reasons:
 1. **Cross-backend consistency**: Local disks, home NAS, WebDAV, and consumer drives lack S3 versioning, and R2 leaves it off by default.
 2. **Files ≠ Objects**: Tiny files are inlined in index pages and medium files are packed together in Packs—one S3 object can hold hundreds of logical files, so bucket versioning cannot roll back an individual file.
-3. **Atomic directory commits & prefix rollback**: Bucket versioning is per-object only; it cannot commit 100 files atomically in one `PutBatch` or roll back `/.agents/` to a `snapshotID` while preserving concurrent edits in `/docs/`.
+3. **Atomic directory commits & prefix rollback**: Bucket versioning is per-object only; it cannot commit 100 files atomically in one `PutBatch` or roll back `/agents/` to a `snapshotID` while preserving concurrent edits in `/docs/`.
 4. **Zero silent overwrites**: Multi-device concurrent writes rely on `If-Match: ETag` CAS on `root.json` and 3-way Merkle merges.
 
 ---

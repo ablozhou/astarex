@@ -51,7 +51,7 @@ $env:ASTAREX_HOME = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToSt
 | `ax rm` | Remove a file from the current tree via CAS commit. | `ax rm ax:///docs/hello.txt` |
 | `ax locate` | Return `LocationHint` JSON showing logical byte coverage per cloud/region for compute-near-data scheduling. | `ax locate ax:///docs/hello.txt` |
 | `ax snapshot` | Pin the current account commit ID as a snapshot. | `ax snapshot ax://~/` |
-| `ax rollback` | Restore a path prefix to a snapshot while preserving concurrent writes elsewhere. | `ax rollback ax://~/.agents <snapshot-id>` |
+| `ax rollback` | Restore a path prefix to a snapshot while preserving concurrent writes elsewhere. | `ax rollback ax://~/agents <snapshot-id>` |
 | `ax starmap show` | Inspect and verify a domain's `StarMap`. | `ax starmap show local` |
 | `ax token issue` | Issue a time-bounded, least-privilege Ed25519 UCAN capability token. | `ax token issue --with "ax://andy@local/docs/*" --can ax/read --ttl 10m` |
 | `ax mcp serve` | Start the MCP tool server (`stdio` or HTTP POST). | `ax mcp serve --http 127.0.0.1:8090` |
@@ -197,4 +197,4 @@ Suites included:
 - `pkg/auth`: UCAN issuance, offline verification, and monotonic attenuation.
 - `pkg/store`: `LocalFSAdapter` serialized CAS and `S3Adapter` (SigV4, `If-None-Match`, `If-Match`, `Range`).
 - `pkg/data`: Zstd, AES-256-GCM, FastCDC, and `PackBuilder`.
-- `pkg/fabric/acceptance_test.go`: All 6 Phase 1 acceptance tests (new device discovery after reweight, concurrent CAS 3-way merge, `.agents/` rollback preserving `/docs/`, `vault` recovery from backup pools only, MCP single-file Pack isolation, and >= 99% cloud PUT reduction on 10,000 x 1 KiB `PutBatch`).
+- `pkg/fabric/acceptance_test.go`: All 6 Phase 1 acceptance tests (new device discovery after reweight, concurrent CAS 3-way merge, `agents/` rollback preserving `/docs/`, `vault` recovery from backup pools only, MCP single-file Pack isolation, and >= 99% cloud PUT reduction on 10,000 x 1 KiB `PutBatch`).

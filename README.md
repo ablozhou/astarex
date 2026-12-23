@@ -21,7 +21,7 @@
 
 Astarex pools your local disks, home NAS, and cloud storage into one global space with zero servers to run.
 
-**New accounts encrypt index metadata. File contents default to unencrypted, including `/.agents`.** Use `ax put --encrypt` or [file and directory policies](docs/KEYS.md) for sensitive data. Legacy accounts retain their policy.
+**New accounts encrypt index metadata. File contents default to unencrypted, including `/agents`.** Use `ax put --encrypt` or [file and directory policies](docs/KEYS.md) for sensitive data. Legacy accounts retain their policy.
 
 ---
 
@@ -116,6 +116,7 @@ Mobile access, homepages and compute placement above describe product goals. The
 | --- | --- | --- |
 | Test readiness and R2 setup | [R2 test walkthrough](docs/R2_TESTING.md) | [R2 配置与测试](docs/DEV_GUIDE_CN.md#24-cloudflare-r2) |
 | Product vision, use cases & roadmap | [PRD](docs/PRD.md) | [产品需求文档](docs/PRD_CN.md) |
+| Store, edit, find and clean up documents | [Document management](docs/KNOWLEDGE.md) | [资料管理指南](docs/KNOWLEDGE_CN.md) |
 | System architecture, protocols & Go SPI | [Architecture](docs/ARCHITECTURE.md) | [系统架构文档](docs/ARCHITECTURE_CN.md) |
 | Orbit (Object Routing Based on Immutable Topology) | [Orbit](docs/ORBIT.md) | [Orbit 算法文档](docs/ORBIT_CN.md) |
 | CLI reference, MCP debugging & testing | [Developer Guide](docs/DEV_GUIDE.md) | [开发与测试指南](docs/DEV_GUIDE_CN.md) |

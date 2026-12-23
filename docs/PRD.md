@@ -8,13 +8,13 @@ English · [简体中文](PRD_CN.md)
 
 **Project Name:** Astarex  
 **Tagline:** AI-Native Decentralized Storage Fabric  
-**Version:** 1.0.0  
-**Status:** Draft / Ready for Architecture & Implementation  
+**Version:** 1.1.0\
+**Status:** Core storage partially implemented. Knowledge collections and long-term memory are planned.\
 **Core Runtime Language:** Go (Single-Binary Cross-Platform Core)  
 
 ---
 
-> The following sections describe product goals. New accounts encrypt index metadata by default. Content encryption is opt-in per file or directory, including `/.agents`. Legacy accounts retain their policy. See [protection boundaries](KEYS.md).
+> The following sections describe product goals. New accounts encrypt index metadata by default. Content encryption is opt-in per file or directory, including `/agents`. Legacy accounts retain their policy. See [protection boundaries](KEYS.md).
 
 ## 1. Executive Summary & Product Vision
 
@@ -29,8 +29,8 @@ Data for humans and AI agents should flow like water—decoupled from any single
 | :--- | :--- |
 | A **virtual decentralized storage fabric** (Meta-SDS) unifying heterogeneous object stores, NAS, and local disks under `ax://`. | **Not** a raw block storage system (no iSCSI, NBD, or RBD replacement; does not manage raw disk sectors). |
 | A **serverless metadata & placement layer** using DNS/`.well-known` discovery, `Orbit + StarMap` routing, and CAS-versioned per-user indexes. | **Not** a blockchain, cryptocurrency, or token-incentivized storage network (zero mining, zero gas fees, zero PoRep/PoSt overhead). |
-| A **cross-model, cross-device AI Memory Vault** and **Personal Data Pod** with snapshot rollback and scoped zero-trust access. | **Not** a heavy centralized metadata database cluster or a single-vendor cloud lock-in service. |
-| A **locality-aware data plane** exposing `Locate()` hints so upper-layer compute schedulers can dispatch jobs next to data. | **Not** a compute scheduler or container orchestrator (delegates execution to systems like Octpex, Kubernetes, or Ray). |
+| **General-purpose knowledge and memory storage** for originals, text, vectors, provenance and revisions with scoped retrieval and restore. | Model inference, knowledge extraction, business rules and workflow orchestration are outside the storage contract. |
+| A **locality-aware data plane** exposing confirmed replicas through `Locate()`. | Compute scheduling and container orchestration remain independent. |
 
 ---
 
@@ -40,7 +40,7 @@ Data for humans and AI agents should flow like water—decoupled from any single
 | :--- | :--- | :--- |
 | **Cloud Lock-In & Egress Fees** | Traditional distributed storage (e.g., Ceph CRUSH) auto-rebalances data on topology changes, triggering prohibitive cross-cloud egress bills. | **Version-Pinned `Orbit + StarMap`**: Topology upgrades only affect new writes; legacy data stays in place with zero forced cross-cloud migration. |
 | **Centralized Metadata Bottlenecks** | Distributed filesystems require dedicated, stateful metadata server clusters (MDS/MySQL/TiKV) that add operational cost and single points of failure. | **Serverless Per-User Sharded Index**: Each user's directory index is stored as content-addressed objects updated via native object-store CAS (`If-Match: ETag`). |
-| **AI Memory & Device Silos** | ChatGPT, Claude, and local coding tools lock user memory inside proprietary silos; syncing TBs across phone, Mac, PC, and cloud is fragmented. | **Unified `ax://` Namespace & `.agents/` Vault**: One encrypted memory and skill vault accessible from mobile, desktop, and cloud agents with Git-like rollback. |
+| **AI Memory & Device Silos** | Separate tool histories make it difficult to verify sources and correct outdated memories across devices. | A **unified `ax://` namespace** supports export, scoped access, restore and rebuildable vector indexes. |
 | **Small-File API Cost Explosion** | AI workloads generate millions of tiny files (logs, prompts, code, RAG chunks); storing 1 file per S3 object causes massive latency and API bills. | **Adaptive 3-Tier Layout**: Tiny files (`< 16KB`) inline in index leaves; medium files (`16KB–4MB`) pack into directory-affine slabs (`16–64MB`); large files stripe in parallel. |
 | **Data Gravity & Blind Compute** | Agents download gigabytes of data to central servers or mobile devices just to run a lightweight filter or query. | **First-Class `Locate()` & Pass-by-Reference**: Clients use confirmed replica locations from file metadata and dispatch `ax://` URIs + scoped tokens to nearby compute nodes. |
 
@@ -66,7 +66,7 @@ Data for humans and AI agents should flow like water—decoupled from any single
    * **Experience:** Zero monthly metadata server cost; end-to-end encryption for private vaults; on-demand streaming on mobile.
 2. **AI Developer & Multi-Agent Builder (`profile: developer`)**
    * **Need:** Give local and cloud AI agents a shared, versioned memory and artifact store accessible via native MCP, POSIX FUSE mounts, and `Locate()` locality hints.
-   * **Experience:** Mount `ax://` inside sandboxes with scoped read-only tokens; roll back `.agents/` to a retained snapshot if prompt injection occurs.
+   * **Experience:** Mount `ax://` inside sandboxes with scoped read-only tokens; roll back `agents/` to a retained snapshot if prompt injection occurs.
 3. **Managed Storage Operator (`profile: operator` — Storage MVNO)**
    * **Need:** Offer turnkey `ax://user@operator.com/` accounts to non-technical users by pooling wholesale multi-cloud capacity behind a single `.well-known/starmap.json` and unified billing.
 4. **Enterprise BYOC (`profile: enterprise`)**
@@ -126,8 +126,8 @@ flowchart TD
 
 ### 6.4 Declarative Storage Policies (`policy.yaml`)
 * **FR-4.1 Directory-Level Policy Classes:** Support built-in and custom policies inherited by path prefix:
-  * `vault`: Mandatory `e2e` encryption and permanent snapshot history. A successful write requires the configured 2–3 cross-cloud copies and a recoverable snapshot on the backup pools.
-  * `standard`: `e2e` enabled by default, configurable. A durable primary commit acknowledges the write. Cold replication and tiering proceed asynchronously.
+  * `vault`: Retain snapshots according to policy. Configure content encryption separately. A successful write requires the configured 2–3 cross-cloud copies and a recoverable snapshot on the backup pools.
+  * `standard`: Content encryption is opt-in for new accounts. A durable primary commit acknowledges the write. Cold replication and tiering proceed asynchronously.
   * `public`: Plaintext (`encryption: none`) for CDN/gateway compatibility, zero-egress cloud preference.
   * `ephemeral`: One nearby replica and no cross-cloud sync. Expired entries are hidden from reads and restores. Physical cleanup runs when a maintenance client is online.
 
@@ -144,7 +144,7 @@ flowchart TD
   * Support both **Chunk Pool Mode** (encrypted, content-addressed) and **Passthrough / External Mount Mode** (read existing NAS/Google Drive files in place without restructuring). A managed pool may live on a mounted volume. Existing ordinary files require an explicit import. Planned passthrough reads external files in place; reproducible snapshots across external edits require a managed copy or a retained source version.
 
 ### 6.6 Zero-Trust Permissions & POSIX Projection
-* **FR-6.1 Cloud Capability Tokens:** Use cryptographically signed, scoped, attenuable tokens (JWT / UCAN) as the sole source of truth for access control.
+* **FR-6.1 Cloud Capability Tokens:** Issue short-lived, scoped tokens (JWT / UCAN) from resource policies and verified principal identities. Authorize each storage operation. Delegation can only narrow access.
 * **FR-6.2 Local Mount Projection:**
   * *Single-Identity / Sandbox Squash Mode (Default):* Project all mounted files to the mounting local `UID/GID` and dynamically synthesize POSIX `rwx` bits from token scopes (enforcing `EACCES`/`EROFS` on unauthorized writes).
   * *Multi-User Host Mode:* Map local `UID/GID` to Astarex identities via static/LDAP/OIDC mapping tables, authorizing each kernel FUSE request per caller.
@@ -152,8 +152,61 @@ flowchart TD
 
 ### 6.7 Compute-to-Data Locality, Agent Memory Vault & Distributed Homepage
 * **FR-7.1 `Locate()` Locality Primitive:** Report the fraction of logical bytes covered by confirmed replicas in each region. Two regions with full copies each report 100%. The scheduler checks worker connectivity separately.
-* **FR-7.2 AI Agent Memory Vault (`.agents/`):** Provide structured conventions for cross-model long-term memory, vector index shards (e.g., LanceDB), distilled Dynamic MCP tools, and one-click snapshot rollback against memory poisoning. Restoring a directory publishes a new commit for that subtree and preserves current data elsewhere.
+* **FR-7.2 Agent Memory Vault (`agents/`):** Apply the built-in vault replication and recovery policy to agent data under `/agents`. Content encryption is configured separately. Restoring a directory publishes a new commit for that subtree only. Section 6.8 covers independently managed knowledge and memory records.
 * **FR-7.3 Distributed Personal Homepage (HTTPS Edge Gateway):** Map `https://<operator>/~<user>/<path>`, `https://<user>.<operator>/<path>`, and `https://<custom-domain>/<path>` directly to `ax://<user>@<domain>/public/<path>` without dedicated web servers.
+
+### 6.8 Knowledge Collections, Vectors and Long-Term Memory (Planned)
+
+Astarex offers optional collection, index and memory interfaces over `ax://` files. Each collection has an identity, scope and revision for personal, project or organizational use. Basic reads, writes and full-text search can run on LocalFS without a server, vector database or model account. Ordinary files need no registration.
+
+* **FR-8.1 Sources and revisions.** Accept original files, UTF-8 text, structured metadata and existing `ax://` references. Preserve original formats, source IDs, source versions and import times. Update incrementally by collection and source ID. Retrying an unchanged revision must not duplicate records. Keep imported versions when an external directory becomes unavailable.
+
+* **FR-8.2 Visibility and portability.** Support viewing, editing and exporting knowledge and memory records as Markdown or JSON. Default to configurable `knowledge/` and `memories/` roots with an optional `agents/` root for per-principal data. Keep internal manifests, segments, vectors and indexes under `.astarex/`. Hiding affects presentation only.
+
+* **FR-8.3 Retrieval and provenance.** Provide full-text, vector and hybrid search with collection, source, tag, time and top-K constraints. Support batch upserts, nearest-neighbor queries and deletion of vectors bound to file, segment or record revisions. Text hits return excerpts, source URIs, revisions and locators that resolve to the cited version. Callers supply vectors. When compatible vectors are unavailable, hybrid search reports a full-text fallback and vector-only search explains why it cannot run.
+
+* **FR-8.4 Long-term memory.** Write, recall, revise and forget scoped records with provenance, status, validity and revision history. Recall only authorized, active records within their validity period. Writes, activation and corrections require explicit requests. Search never creates memories. Callers define record semantics, extraction and conflict resolution.
+
+* **FR-8.5 Permissions and privacy.** Restrict resources and actions by user, group or verified principal attributes, then narrow access per task. Authorize search, read, memory writes and restore separately. Source permissions govern counts, snippets, vectors and references. Derived files must maintain source content encryption requirements.
+
+* **FR-8.6 Deletion and recovery.** Support collection snapshots and scoped restore. Stale indexes and caches must exclude superseded, deleted, forgotten or inaccessible content. Reindexing and collection restore must not revive forgotten memories. Report logical deletion separately from physical reclamation of historical snapshots and backups.
+
+* **FR-8.7 Document management.** List originals, cleaned text and edits by collection. Show the indexed revision, processing status, errors and storage use. Support selecting a revision for retrieval, pausing inclusion, retrying failed batches, rebuilding indexes and exporting. Separate removal from a collection, source deletion and cache cleanup. Preview the impact of each action. See the [document management guide](KNOWLEDGE.md).
+
+* **FR-8.8 Retrieval for RAG.** Provide built-in full-text, vector and hybrid retrieval with authorized excerpts and citations. Callers supply embeddings and generate answers. Optional external search engines can accelerate retrieval. Their unavailability must not affect source reads or writes.
+
+* **FR-8.9 Retrieval priorities.** Distinguish file lookup, full-text and vector retrieval. Select the query mode as specified in section 6.8.2.
+
+* **FR-8.10 Database sync.** Persist consistent snapshots to object storage for local use on other devices. Sync changed SQLite snapshot blocks or vector delta shards and deletion records. Start with one writer and multiple readers. Preserve the previous complete version through interruptions.
+
+#### 6.8.1 Acceptance by priority
+
+| Priority | Test | Expected result |
+| --- | --- | --- |
+| P0 | On disconnected LocalFS, import two texts twice, change one and restart the process. | Two current records remain. Unchanged text retains its segments. Full-text hits resolve to the correct source revision. |
+| P0 | Write, revise and forget a memory, then restore an older collection snapshot. | Recall returns the original value, the revision, no result and no result, in order. Unrelated updates survive. |
+| P0 | Select a human revision for retrieval, rerun cleaning, then remove the item from the collection. | Edits survive, the indexed revision is visible, and removal stops retrieval while keeping the original downloadable. |
+| P0 | Grant two principals access to disjoint sources. Search for the same term and attempt cross-scope fetches. | Counts, titles, excerpts and citations reveal no other source. Unauthorized reads fail. |
+| P1 | Write a vector for a non-text file, query neighbors and delete the file. | The query returns the authorized file revision and excludes it after deletion. |
+| P1 | Switch embedding model versions, interrupt the index rebuild and resume. | Full-text search remains available. Vector versions stay separate. Hybrid hits resolve to the same source revision after rebuild. |
+| P1 | Interrupt a vector batch write, evict the cache and restart. | Accepted batches resume without duplicate publication. No manifest references a partially uploaded shard. |
+| P2 | Reconnect two devices after offline edits to the same memory. | Report a conflict and preserve both edits. Unresolved copies stay out of recall. |
+| P2 | After the first sync, change a few pages or append a vector shard. Interrupt and resume a download. | Reuse unchanged blocks. Transfer only new or changed data and manifests. Readers retain the previous version until the verified snapshot matches the writer. |
+
+#### 6.8.2 Full-text and vector retrieval priorities
+
+Ordinary binary originals support storage and file lookup. Content retrieval for PDFs, images, audio and similar files uses authorized text or vector representations when available. Filename, type and time are lookup or filter fields. File format carries no relevance weight.
+
+| Intent | Default behavior | Missing inputs or results |
+| --- | --- | --- |
+| Locate a file or revision | Match an explicit URI, filename or revision exactly. | Return no hit without relaxing constraints. |
+| Find a term, identifier or phrase | Prefer full text. Explicit literal constraints are mandatory. | Never substitute a semantic near match. |
+| Find similar material | Explicit vector mode returns top-K by similarity, including objects without text. | Explain missing or incompatible vectors. |
+| General content search | When text and a compatible query vector are present, retrieve in parallel and fuse with equal weights. Text alone uses full-text search. | Report the effective mode and gaps in coverage. |
+
+Delivery order is independent of ranking. P0 delivers file lookup and full-text search. P1 adds vector and hybrid retrieval. Hybrid results can match through both channels. Deduplicate by source revision and retain hit locations.
+
+See [architecture sections 4.5 and 5.4](ARCHITECTURE.md#45-knowledge-and-memory-interfaces-planned).
 
 ---
 
@@ -164,17 +217,18 @@ flowchart TD
 | **Ceph** | On-premise datacenter unified storage (Block/Object/File) | **Complementary (Southbound):** Ceph RGW serves as a high-performance private cloud backend underneath Astarex's `ChunkStoreSPI`. |
 | **JuiceFS / SeaweedFS** | POSIX distributed filesystems over object storage | **Differentiated:** Require centralized metadata databases (Redis/TiKV/MySQL) or master servers; Astarex eliminates central metadata via `Orbit + StarMap` and adds federated `ax://` + AI memory primitives. |
 | **IPFS / Storj / Filecoin** | Web3 content-addressed / decentralized storage | **Inspired & Pragmatized:** Astarex adopts CIDs, client-side encryption, and UCAN capabilities while stripping out blockchains, tokens, and slow consensus. |
-| **Octpex** | Biomimetic distributed edge-cloud multi-agent fabric | **Native Integration:** Astarex acts as the durable cross-cloud data plane and long-term `.agents/` memory vault; Octpex consumes `Locate()` to schedule edge Octo-Arms next to data. |
-| **Airlok** | Zero-trust multi-agent governance & sandbox airlock | **Native Integration:** Airlok mounts `ax://` paths into MicroVM sandboxes using hop-by-hop attenuated capability tokens. |
+| **Compute schedulers** | Job and resource allocation | Use `Locate()` to inspect replicas and choose execution locations independently. |
+| **Isolated execution environments** | Restricted tasks | Access logical files under short-lived grants. Credentials remain on the trusted host. |
 
 ---
 
 ## 8. Reference Application Use Cases
 
-1. **Cross-Device Personal AI Memory Pod:** A developer pools a home 8TB NAS (via Tailscale), free-tier Cloudflare R2 (for `User Index` & hot files), and a 1TB OneDrive (encrypted cold Pack backups). Their MacBook, iPhone agent, and cloud coding agent all share `ax://~/.agents/` with subtree rollback.
+1. **Cross-Device Personal AI Memory Pod:** A developer pools a home 8TB NAS (via Tailscale), free-tier Cloudflare R2 (for `User Index` & hot files), and a 1TB OneDrive (encrypted cold Pack backups). Their MacBook, iPhone agent, and cloud coding agent all share `ax://~/agents/` with subtree rollback.
 2. **Mobile Agent with Cloud Offload (Pass-by-Reference):** A user asks their mobile agent to analyze a 5GB Parquet dataset. The mobile agent never downloads the file—it passes `ax://andy@abloz.com/data/sales.parquet` plus a 10-minute read-only token to a cloud compute node located in the same AWS region via `Locate()`.
 3. **Zero-Maintenance Distributed Personal Homepage:** Dragging `post.md` or `resume.pdf` into `ax://~/public/` via macOS Finder immediately updates `https://abloz.com/` globally, backed by multi-cloud redundancy and zero vendor lock-in.
 4. **Enterprise Multi-Cloud AI Data Lake:** An organization unifies AWS S3, GCP GCS, and on-prem Ceph RGW under `ax://corp.com/`, running DuckDB/Ray jobs via `Locate()` and FUSE mounts without paying cross-cloud migration fees.
+5. **Versioned technical collection.** A specification has several revisions. Default search returns only the current one. Authorized historical citations resolve while the cited revision is retained. Switching vector models leaves specifications and memories intact.
 
 ---
 
@@ -188,6 +242,9 @@ flowchart TD
 ### 9.2 Phased Roadmap
 
 See the [implementation status and next steps (Chinese)](ROADMAP_CN.md) for Phase 1 completion and remaining work: password-wrapped keys, remote metadata, demand-loaded caches and offline consistency.
+
+P0–P2 in section 6.8 apply to optional knowledge capabilities. Start with record formats, versioning, full-text search and memory management. Add vector and hybrid search next, then offline multi-device sync.
+
 * **Phase 1 — Core Kernel & Personal Hybrid MVP (`ax` CLI + MCP):** Implement `ax://` parser, `.well-known/starmap.json` loader, `Orbit` routing, `S3Adapter` + `LocalFSAdapter`, 3-tier adaptive chunking/packing, CAS-versioned User Index, `policy.yaml` encryption/TTL, `Locate()`, and built-in MCP Server.
 * **Phase 2 — Multi-Device Mounts & Rclone Bridge:** Add Linux/macOS/Windows FUSE mounts with capability-to-POSIX permission projection, `RcloneAdapter` (70+ cloud drives/NAS), Passthrough External Mounts, and the stateless HTTPS Edge Gateway for `/public/` homepages.
 * **Phase 3 — Mobile SDK, Operator Mode & Enterprise Federation:** Export mobile libraries (`gomobile`) for iOS FileProvider / Android SAF, add optional lightweight index-update push notifications, S3-compatible Northbound Gateway, and multi-user OIDC/LDAP identity mapping.

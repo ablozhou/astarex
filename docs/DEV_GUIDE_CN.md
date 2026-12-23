@@ -51,7 +51,7 @@ export ASTAREX_HOME="$(mktemp -d)"
 | `ax rm` | 从当前目录树删除指定文件（通过 CAS 提交新版本）。 | `ax rm ax:///docs/hello.txt` |
 | `ax locate` | 返回 `LocationHint` JSON，展示该文件在各云/区域的逻辑字节覆盖比例，用于“算随数动”调度。 | `ax locate ax:///docs/hello.txt` |
 | `ax snapshot` | 固定当前账号提交 ID，生成不可变快照标识。 | `ax snapshot ax://~/` |
-| `ax rollback` | 将指定路径前缀恢复到某个历史快照，同时保留其他目录的并发修改。 | `ax rollback ax://~/.agents <snapshot-id>` |
+| `ax rollback` | 将指定路径前缀恢复到某个历史快照，同时保留其他目录的并发修改。 | `ax rollback ax://~/agents <snapshot-id>` |
 | `ax starmap show` | 查看并验签指定域的 `StarMap` 拓扑配置。 | `ax starmap show local` |
 | `ax token issue` | 签发限时、最小权限的 Ed25519 UCAN 能力令牌。 | `ax token issue --with "ax://andy@local/docs/*" --can ax/read --ttl 10m` |
 | `ax mcp serve` | 启动内置 MCP 工具服务（支持 `stdio` 或 HTTP POST）。 | `ax mcp serve --http 127.0.0.1:8090` |
@@ -199,4 +199,4 @@ go test -v ./...
 - `pkg/auth`：UCAN 签发、离线验签与逐跳单调降权防越权测试。
 - `pkg/store`：`LocalFSAdapter` 串行化 CAS 与 `S3Adapter`（SigV4 + `If-None-Match` / `If-Match` / `Range`）测试。
 - `pkg/data`：Zstd 压缩、AES-256-GCM 加解密、FastCDC 分块与 Pack 构建测试。
-- `pkg/fabric/acceptance_test.go`：Phase 1 六大核心验收测试（拓扑调权后新设备寻址、双端并发 CAS 三路合并、`.agents/` 回滚保留 `/docs/`、主池宕机仅靠备池恢复 `vault`、MCP 同 Pack 单文件权限隔离、10,000 个 1 KiB 小文件 `PutBatch` 减少 ≥99% 云端 PUT）。
+- `pkg/fabric/acceptance_test.go`：Phase 1 六大核心验收测试（拓扑调权后新设备寻址、双端并发 CAS 三路合并、`agents/` 回滚保留 `/docs/`、主池宕机仅靠备池恢复 `vault`、MCP 同 Pack 单文件权限隔离、10,000 个 1 KiB 小文件 `PutBatch` 减少 ≥99% 云端 PUT）。

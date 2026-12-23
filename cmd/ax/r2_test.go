@@ -129,7 +129,7 @@ func TestR2Home(t *testing.T) {
 	if err = c.PutEncrypted(ctx, path, strings.NewReader("private-payload"), 15); err != nil {
 		t.Fatal(err)
 	}
-	if err = c.Put(ctx, "ax://~/.agents/log", strings.NewReader("vault"), 5); err != nil {
+	if err = c.Put(ctx, "ax://~/agents/log", strings.NewReader("vault"), 5); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ASTAREX_R2_ACCOUNT_ID", "")

@@ -18,13 +18,13 @@ The AXB1 archive created by `ax init --force` includes both keys, configuration,
 
 New signed accounts specify `metadata_format=AXM1`. The client derives a purpose-specific per-account metadata key from the local master key. AES-256-GCM protects roots, commits, tree manifests and pages with separate associated data and fresh nonces. Immutable metadata CIDs identify ciphertext. Root CAS still uses the backend ETag. Legacy accounts retain their original format and default content policy. Upgrading does not rewrite historical objects. Use updated clients with new accounts.
 
-**All new-account file contents default to unencrypted**, including `/.agents`. The vault class controls replication and recovery. An object reader can inspect unencrypted bytes and correlate formats, known content or timing. Hiding names does not guarantee anonymity. Encrypt sensitive content before sending it to untrusted storage.
+**All new-account file contents default to unencrypted**, including `/agents`. The vault class controls replication and recovery. An object reader can inspect unencrypted bytes and correlate formats, known content or timing. Hiding names does not guarantee anonymity. Encrypt sensitive content before sending it to untrusted storage.
 
 Use `ax put --encrypt ./tax.pdf ax:///docs/tax.pdf` for an individual file. For persistent rules, add these keys to `$ASTAREX_HOME/policy.yaml`. They also work on their own.
 
 ```yaml
 encrypt_files: ["/docs/tax.pdf"]
-encrypt_directories: ["/private", "/.agents/secrets"]
+encrypt_directories: ["/private", "/agents/secrets"]
 ```
 
 File selectors match exact paths. Directory selectors cover complete path segments recursively. The `Encrypted` field in `ax stat` describes file bytes. Overwriting a protected file preserves encryption, including agent updates. Rules apply to subsequent writes. Existing objects and snapshots are unchanged. Configure all writers consistently. The trusted MCP host authorizes a request before decrypting the requested record. It retains all keys and passwords. Authorized agents receive plaintext, so control forwarding to external models separately.

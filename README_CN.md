@@ -21,7 +21,7 @@
 
 Astarex 将本地设备、家用 NAS 与多云存储池化为无需自建服务器的统一空间。
 
-**新账号默认加密索引元数据，文件正文默认不加密，包括 `/.agents`。** 敏感文件使用 `ax put --encrypt` 或[按文件和目录配置加密](docs/KEYS_CN.md)。旧账号沿用原策略。
+**新账号默认加密索引元数据，文件正文默认不加密，包括 `/agents`。** 敏感文件使用 `ax put --encrypt` 或[按文件和目录配置加密](docs/KEYS_CN.md)。旧账号沿用原策略。
 
 ---
 
@@ -115,6 +115,7 @@ ax get ax:///docs/hello.txt
 | 文档 | English | 简体中文 |
 | --- | --- | --- |
 | 产品愿景、痛点场景与演进路线 | [PRD](docs/PRD.md) | [产品需求文档](docs/PRD_CN.md) |
+| 保存、校订、检索及清理资料 | [Document management](docs/KNOWLEDGE.md) | [资料管理指南](docs/KNOWLEDGE_CN.md) |
 | 系统架构、协议规范与 Go 接口 | [Architecture](docs/ARCHITECTURE.md) | [系统架构文档](docs/ARCHITECTURE_CN.md) |
 | Orbit（基于不可变拓扑的对象路由） | [Orbit](docs/ORBIT.md) | [Orbit 算法文档](docs/ORBIT_CN.md) |
 | CLI 命令详解、MCP 调试与测试指南 | [Developer Guide](docs/DEV_GUIDE.md) | [开发与测试指南](docs/DEV_GUIDE_CN.md) |

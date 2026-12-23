@@ -145,7 +145,7 @@ if ($LASTEXITCODE -ne 0) { throw "R2 initialization failed" }
 确认输出中包含 `home_pool=r2-primary`，完整预期输出示例如下：
 
 ```text
-Index metadata is encrypted. File contents, including /.agents, are unencrypted by default. Use ax put --encrypt for private data.
+Index metadata is encrypted. File contents, including /agents, are unencrypted by default. Use ax put --encrypt for private data.
 Keep a protected offline copy of this home. R2 alone cannot restore your keys, account configuration or local vault backup.
 Initialized Astarex at C:\Users\abloz\.axstore
 Default account: ax://andy@local/ (user_hash=769d7462e32c, home_pool=r2-primary)
@@ -159,7 +159,7 @@ Default account: ax://andy@local/ (user_hash=769d7462e32c, home_pool=r2-primary)
 
 ## 5. 验证文件落盘与加密
 
-在新建的测试空间中执行以下验证（Linux/macOS 将 `.\ax.exe` 替换为 `./ax`）。示例使用 `ax://~/` 指向当前用户；新账号默认加密元数据，而文件内容（含 `/.agents` 下文件）默认不加密，除非显式指定 `--encrypt` 或配置[文件/目录策略](KEYS_CN.md#2-元数据边界)。
+在新建的测试空间中执行以下验证（Linux/macOS 将 `.\ax.exe` 替换为 `./ax`）。示例使用 `ax://~/` 指向当前用户；新账号默认加密元数据，而文件内容（含 `/agents` 下文件）默认不加密，除非显式指定 `--encrypt` 或配置[文件/目录策略](KEYS_CN.md#2-元数据边界)。
 
 **Linux / macOS**
 

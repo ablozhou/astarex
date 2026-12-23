@@ -503,7 +503,7 @@ func cmdInit(ctx context.Context, args []string) error {
 	} else if r2 {
 		fmt.Fprintf(os.Stderr, "Published encrypted account metadata -> %s\n", bootKey)
 	}
-	fmt.Fprintln(os.Stderr, "Index metadata is encrypted. File contents, including /.agents, are unencrypted by default. Use ax put --encrypt for private data.")
+	fmt.Fprintln(os.Stderr, "Index metadata is encrypted. File contents, including /agents, are unencrypted by default. Use ax put --encrypt for private data.")
 	if r2 {
 		fmt.Fprintln(os.Stderr, "Keep your master password and R2 access configuration available. Remote recovery cannot restore data that exists only in a lost local pool.")
 	}

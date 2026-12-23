@@ -47,7 +47,7 @@ func TestVaultLayoutsAndEmpty(t *testing.T) {
 		env := setupEnv(t)
 		ctx := context.Background()
 		c := env.newClient(nil)
-		p := "ax://~/.agents/item.zip"
+		p := "ax://~/agents/item.zip"
 		value := bytes.Repeat([]byte("v"), n)
 		putText(t, c, p, string(value))
 		r := env.newClient(map[string]store.ChunkStoreSPI{"pool-a": &downStore{}})
@@ -64,11 +64,11 @@ func TestVaultLayoutsAndEmpty(t *testing.T) {
 	}
 }
 func TestRollbackCAS(t *testing.T) {
-	for _, other := range []string{"ax://~/docs/note", "ax://~/.agents/note", "ax://~/.agents/new"} {
+	for _, other := range []string{"ax://~/docs/note", "ax://~/agents/note", "ax://~/agents/new"} {
 		env := setupEnv(t)
 		ctx := context.Background()
 		c := env.newClient(nil)
-		p := "ax://~/.agents/note"
+		p := "ax://~/agents/note"
 		putText(t, c, p, "before")
 		id, err := c.Snapshot(ctx, p)
 		if err != nil {
@@ -76,8 +76,8 @@ func TestRollbackCAS(t *testing.T) {
 		}
 		putText(t, c, p, "current")
 		rb := hooked(t, env, func() { putText(t, c, other, "concurrent") }, false)
-		err = rb.Rollback(ctx, "ax://~/.agents", id)
-		if strings.Contains(other, ".agents") {
+		err = rb.Rollback(ctx, "ax://~/agents", id)
+		if strings.HasPrefix(other, "ax://~/agents/") {
 			if !errors.Is(err, index.ErrCommitConflict) {
 				t.Errorf("missing rollback conflict %s: %v", other, err)
 			}
@@ -131,7 +131,7 @@ func TestResumeAndIntegrity(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := env.newClient(map[string]store.ChunkStoreSPI{"pool-b": failingRecovery{b}})
-	p := "ax://~/.agents/private"
+	p := "ax://~/agents/private"
 	err = c.Put(ctx, p, strings.NewReader("contents"), 8)
 	var pending *index.RecoveryPendingError
 	if !errors.As(err, &pending) {
@@ -168,7 +168,7 @@ func (f corruptRange) GetRange(ctx context.Context, key string, off, n int64) (i
 }
 func TestBrokenReplica(t *testing.T) {
 	env := setupEnv(t)
-	p := "ax://~/.agents/file.zip"
+	p := "ax://~/agents/file.zip"
 	data := strings.Repeat("z", 22000)
 	putText(t, env.newClient(nil), p, data)
 	a, _ := store.NewLocalFSAdapter(env.poolADir)
@@ -248,15 +248,15 @@ func TestMetadataAndOrdinaryData(t *testing.T) {
 	const secret = "private-payload-c0441"
 	const file = "ax://~/unlisted-name.txt"
 	putText(t, c, file, plain)
-	if err := c.PutEncrypted(ctx, "ax://~/.agents/private-name", strings.NewReader(secret), int64(len(secret))); err != nil {
+	if err := c.PutEncrypted(ctx, "ax://~/agents/private-name", strings.NewReader(secret), int64(len(secret))); err != nil {
 		t.Fatal(err)
 	}
-	putText(t, c, "ax://~/.agents/ordinary-name", plain)
-	infoVault, err := c.Stat(ctx, "ax://~/.agents/ordinary-name")
+	putText(t, c, "ax://~/agents/ordinary-name", plain)
+	infoVault, err := c.Stat(ctx, "ax://~/agents/ordinary-name")
 	if err != nil || infoVault.Encrypted {
 		t.Fatal("default vault encryption", err)
 	}
-	if b, err := c.RecoverVaultFile(ctx, "ax://~/.agents/ordinary-name"); err != nil || string(b) != plain {
+	if b, err := c.RecoverVaultFile(ctx, "ax://~/agents/ordinary-name"); err != nil || string(b) != plain {
 		t.Fatal("vault recovery", err)
 	}
 	info, err := c.Stat(ctx, file)

@@ -8,15 +8,15 @@ English · [简体中文](ARCHITECTURE_CN.md)
 
 **Project Name:** Astarex  
 **Tagline:** AI-Native Decentralized Storage Fabric  
-**Document Version:** 1.0.0  
+**Document Version:** 1.1.0\
 **Core Runtime Language:** Go (Single-Binary Cross-Platform Core)  
-**Scope:** System Topology, Protocol Specifications, `Orbit + StarMap` Placement Engine, Canonical Data Contracts, Go SPI/SDK Interfaces, Core Execution Flows, and Repository Layout  
+**Scope:** Storage topology, protocols, placement, data contracts, Go interfaces, optional knowledge and memory modules, execution flows and repository layout.
 
 ---
 
 ## 1. High-Level System Architecture
 
-Astarex enforces a strict separation between the **Logical Virtual Storage Fabric** (smart, stateless client-side routing, indexing, policy, and encryption) and **Physical Storage Backends** (dumb, heterogeneous chunk stores). There are **zero mandatory central metadata servers** and **zero central data proxy nodes**.
+Clients handle routing, indexing, policy and encryption. Physical backends provide object access and conditional writes where required. No central metadata server or traffic proxy is required. Optional knowledge, vector and memory modules use the same client without changing ordinary file I/O.
 
 ```mermaid
 %%{init: {"themeVariables": {"background": "transparent", "mainBkg": "transparent", "subGraphBkg": "transparent", "clusterBkg": "transparent", "edgeLabelBackground": "transparent"}}}%%
@@ -26,6 +26,7 @@ flowchart TD
     subgraph NORTH["1. Northbound Access Layer (Multi-Device & AI Interfaces)"]
         direction LR
         CLI["ax CLI & Go SDK\n(Native ax:// + Locate)"]
+        KB["Optional SDK modules (planned)\nKnowledge / Vectors / Memory"]
         MCP["Built-in MCP Server\n(stdio / Streamable HTTP)"]
         MOUNT["OS Native Mounts\n(FUSE / FileProvider / WinFsp / SAF)"]
         GW["Stateless Gateways\n(HTTPS Homepage / S3 Gateway)"]
@@ -113,7 +114,7 @@ A stateless edge worker (e.g., Cloudflare Worker or embedded Go HTTP handler) ma
 
 ### 2.4 Zero-Trust Capability Token Protocol (UCAN / Scoped JWT)
 
-Access control is enforced via stateless, cryptographically signed capability tokens supporting **monotonic hop-by-hop attenuation** (compatible with **Airlok**):
+Trusted hosts verify signed capabilities. Each delegation can only narrow the resources, actions and validity period of its parent.
 * **Claims:** `iss` (issuer DID/user), `aud` (delegatee agent/device), `exp` (short TTL), `prf` (parent token chain), and `att` (attenuated capabilities, e.g., `[{"with": "ax://andy@abloz.com/docs/*", "can": "ax/read"}]`).
 * **Offline Verification:** Any client, FUSE daemon, or edge gateway verifies the signature chain locally without contacting a central IAM server.
 
@@ -189,7 +190,7 @@ To scale to millions of files without downloading a monolithic index on mobile d
 * **Data Structure:** A **Sharded Merkle Prolly Tree** (Content-Addressed B-Tree) split into immutable `256KB–1MB` index pages. Each page is stored as a normal chunk addressed by its BLAKE3 CID.
 * **Account home:** At provisioning, choose an `index` pool once and publish a domain-signed `{user_hash, home_pool_id, epoch, starmap_version, recovery_pool_ids}` at `/.well-known/astarex/accounts/<user_hash>.json` over HTTP, or `accounts/<user_hash>.json` under the local domain directory. Compute `user_hash` as lowercase hex BLAKE3 of the canonical account name in UTF-8 within its domain. New devices resolve this record before reading `index/<user_hash>/root.json`. Only provisioning may create the initial root. An absent or unreachable root pauses writes.
 * **Commit:** The mutable root names an immutable commit (tree reference and parent commit) and carries the home epoch. Create the root with `PutIfAbsent`. For updates, persist new objects, index pages and the commit at the required replica count, then use `PutIfMatch` on the observed root version. On conflict, merge both trees against their common base, preserve conflicting edits, persist the merged pages and commit, and retry CAS. After an ambiguous response, check the commit ID against the current history before retrying.
-* **Snapshot restore:** Creating a snapshot pins its immutable commit ID as `snapshotID`. `Rollback(prefix, snapshotID)` restores that prefix into the current tree, rebuilds affected pages and publishes a new commit by CAS. Retry against the latest root if only other paths changed. Report a conflict if the target changed concurrently. Restoring `.agents/` preserves newer `/docs/` edits.
+* **Snapshot restore:** Creating a snapshot pins its immutable commit ID as `snapshotID`. `Rollback(prefix, snapshotID)` restores that prefix into the current tree, rebuilds affected pages and publishes a new commit by CAS. Retry against the latest root if only other paths changed. Report a conflict if the target changed concurrently. Restoring `agents/` preserves newer `/docs/` edits.
 * **Replica acknowledgement:** `standard` acknowledges the primary commit and queues cold replication. Once a new replica is verified, a subsequent CAS commit adds its pool ID. For `vault`, keep an independently readable copy of the protected subtree and its metadata in each configured failure domain. After primary CAS, publish an immutable recovery record on every configured backup before acknowledging success. Resume interrupted publication by commit ID. Each recovery pool in the account record uses `index/<user_hash>/recovery/<generation>-<commit_id>.json`. Recovery selects the highest complete generation; the root generation increases on every CAS and survives handover.
 * **Primary handover:** Pause writers, atomically fence the old root by CAS, copy and verify its final commit on the destination, then publish the signed account record with a higher epoch. Writers refresh discovery on a fenced root or epoch mismatch. Keep the old root fenced. If it cannot be fenced, recovery is read-only.
 
@@ -326,9 +327,111 @@ The `ax mcp serve` command exposes standardized Model Context Protocol tools ove
 * `ax_write(uri, content)` — Write/update file with automatic policy enforcement.
 * `ax_list(uri)` — Requires directory-list permission and returns authorized entries only.
 * `ax_locate(uri)` — Return `LocationHint` JSON for compute-to-data scheduling.
-* `ax_snapshot_rollback(uri_prefix, snapshot_id)` — Roll back `.agents/` memory state.
+* `ax_snapshot_rollback(uri_prefix, snapshot_id)` — Roll back `agents/` memory state.
 
 For restricted agents, a trusted `ax mcp serve` process holds backend credentials and decryption keys and enforces each operation in the shared fabric access layer. A trusted desktop launcher can bind a task grant to a `stdio` subprocess. For an agent executing code inside a MicroVM, run the server outside the VM and authenticate Streamable HTTP requests with a short-lived token issued for that server. Bind the verified caller to the task grant. Only the requested file bytes cross into the sandbox; credentials and decrypted pages/Packs stay on the trusted host.
+
+### 4.5 Knowledge and Memory Interfaces (Planned)
+
+These optional SDK contracts implement the goals in [PRD section 6.8](PRD.md#68-knowledge-collections-vectors-and-long-term-memory-planned). They are not available as Go APIs, CLI commands or MCP tools yet. The modules reuse Fabric files, account commits, policies and snapshots. Ordinary paths, `ChunkStoreSPI` and Orbit placement remain unchanged. A single host can use in-process retrieval and LocalFS without a daemon. Callers supply text, location mappings and vectors. The storage core neither invokes inference services nor executes instructions stored in records.
+
+#### 4.5.1 Namespace and data ownership
+
+| Setting | Default logical root | Contents and maintenance |
+| --- | --- | --- |
+| `knowledge.root` | `ax://~/knowledge/` | Originals, normalized text and editable records by collection. Existing managed files can be referenced by version. |
+| `memory.root` | `ax://~/memories/` | Exportable memory records and revisions by scope. |
+| `agents.root` | `ax://~/agents/` | Optional per-principal subtrees using the same collection and record contracts. |
+| `internal.root` | `ax://~/.astarex/` | Durable manifests, source mappings, forget markers and retained vectors stored separately from rebuildable segments and indexes. |
+
+These proposed logical roots are separate from the local configuration directory `~/.astarex`. Canonicalize paths, reject overlaps and exclude internal data from recursive imports. The built-in `vault` policy applies to `/agents`. A custom root requires its own explicit policy. Deny restricted principals direct access to the internal root. Device caches stay local. Eviction must preserve durable records, pending writes and recovery manifests.
+
+#### 4.5.2 Versioned data contracts
+
+| Object | Key fields | Constraints |
+| --- | --- | --- |
+| Collection manifest | `schema_version, collection_id, revision, scope, entries, index_refs` | Address by canonical account and collection ID. Track active record revisions and index references. Reject writes on unknown major versions. |
+| Source | `source_id, source_uri, source_version, text_uri, revision, tags, imported_at` | Keep stable identity separate from content version. Import external originals or pin a readable historical version. Never redirect a broken citation to the latest revision. |
+| Text segment | `segment_id, source_id, revision, splitter_version, start, end, locator` | Use UTF-8 byte offsets `[start,end)` on character boundaries in normalized text. Optional locators include pages, paragraphs or time ranges. Logical segments are independent of physical Chunks and Packs. |
+| Vector | `vector_id, target_ref, model_id, model_version, dimensions, metric, vector_ref` | Bind `target_ref` to a specific file, segment or record revision. Match model, version, dimension and metric within a vector space. Reject mismatched dimensions and non-finite values. |
+| Memory | `memory_id, scope, revision, value, source_refs, state, valid_from, expires_at, supersedes` | Allow standalone records and multiple sources. Recall only valid `active` revisions. Preserve supersession history. Forget markers retain only the information needed to suppress older revisions. |
+
+Treat text, the only copy of a caller-supplied vector, manifests and memory records as durable data. Inverted and nearest-neighbor indexes can be rebuilt from retained inputs. If vectors were discarded, callers must resupply them before a rebuild. Persist indexes as immutable shards and manifests. Keep live database files and locks local.
+
+#### 4.5.3 Operations and results
+
+| Logical operation | Semantics |
+| --- | --- |
+| `knowledge.ingest / update / delete` | Write or remove records by collection and source ID. Return the revision and commit ID. Mutations carry `expected_revision` and a `request_id` for idempotent retries. |
+| `knowledge.search / fetch` | Accept text, a query vector or both, filters and `top_k`. Return the effective mode, index version, coverage and hits. Each hit includes source, revision, locator, score and an authorized excerpt. Reauthorize every fetch by reference. |
+| `knowledge.status / select / exclude / rebuild / export` | Inspect progress and usage, choose a revision, exclude records, rebuild derivatives or export authorized files. Check write access by target revision. Rebuilds preserve originals. |
+| `vector.upsert / search / delete` | Batch write, query nearest neighbors or delete within a collection and vector space. Return target references with distance or similarity. Exclude invalid targets. Non-text objects need no placeholder text segments. |
+| `memory.remember / recall / update / forget` | Create, query, conditionally revise or mark records forgotten within an authorized scope. Repeated forget requests are idempotent. A scope name conveys no permissions. |
+| `knowledge.snapshot / rollback` | Pin the account commit and collection ID. Restore only the target collection's records and required references. Preserve other collections, current grants and forget markers. |
+
+#### 4.5.4 File layout from source to vectors
+
+These proposed logical paths are relative to `ax://~/`. For collection `specs` and source `s42`, let `K` stand for `knowledge/specs` and `I` for `.astarex/collections/specs`. Account commits pin file versions. The paths below are independent of backend object keys.
+
+| Data | Example path | Persistence and cleanup |
+| --- | --- | --- |
+| Original | `K/sources/s42/spec.pdf` | Preserve the original bytes and format or reference a retained version of an existing managed file. Cleaning, editing and splitting leave the original intact. |
+| Extracted intermediate | `I/extracted/s42/r3.txt` | Process locally by default. Retain this version only for expensive or irreproducible extraction or audit requirements. |
+| Automatically cleaned text and location map | `K/clean/s42.md`, `I/maps/s42/r3.json` | Persist normalized input by default. Track original revision, processor version and parameter digest. Map text ranges to original locations such as pages. Without a mapping, cite only the normalized text. |
+| Human revision | `K/curated/s42.md` | Persist separately. Cleaning jobs must never overwrite edits. The manifest selects the input and revision for splitting. Flag revisions for review when the original changes. |
+| Text segments | `I/segments/g7/0001.jsonl` | One row per segment with ID, input revision, splitter version, byte range and location reference. Read text by range by default or optionally embed excerpts. One file suffices for a small collection. |
+| Final vectors | `I/vectors/v1/g7/0001.f32`, `0001.ids` | Store contiguous little-endian float32 rows for one vector space with matching target IDs. Validate row counts, dimensions and byte lengths before publishing both under one manifest. Persist by default to rebuild nearest-neighbor indexes. |
+| Search indexes | `I/indexes/g7/text/0001.idx`, `I/indexes/g7/v1/0001.idx` | Build text and optional nearest-neighbor indexes independently. Cache locally or sync immutable shards. Exact vector scans need no extra nearest-neighbor index. |
+| Manifests and deletions | `I/manifests/g7.json`, `I/deletions/g7.jsonl` | Persist input versions, shard references, counts, checksums and invalidated IDs. The current account commit selects the active manifest. Store memory forget markers separately in `.astarex/forget/specs/` outside collection rollback. |
+
+The source revision `r3`, collection generation `g7` and vector space ID `v1` change independently. New manifests can reuse unchanged shards. Changing only the embedding model preserves originals, cleaned text, segments and the full-text index. Text or splitter changes invalidate affected segments and vectors. Retained snapshots may still reference previous versions.
+
+**Local workspace.** These paths reside in private device storage outside `ax://`. Exclude them from directory imports, remote sync and snapshots.
+
+| Relative path | Purpose | Eviction |
+| --- | --- | --- |
+| `tmp/<job_id>/` | Parser scratch, embedding batch inputs, unverified responses and sorting runs. Prefer memory. | Clean up after success or cancellation. After a crash, remove only inactive files no longer required for resumption. |
+| `pending/<job_id>/` | Accepted vector batches, request IDs, input revisions and progress required for durable retries. | Persist before acknowledging acceptance. On restart, reconcile published commits and resume. Remove only after commit and required replica confirmation or explicit abandonment. Exclude from cache eviction. |
+| `cache/<account>/<collection>/<generation>/` | Read-only shards and indexes that can be fetched or rebuilt. | Evict by capacity. Recheck revisions, access and expiration on reads. |
+
+Protect temporary and pending files according to source sensitivity. Restrict local access and encrypt according to policy. Log only job IDs, counts and error codes. Generate vectors only in an authorized processing environment. Astarex never automatically uploads text to embedding services.
+
+#### 4.5.5 Retrieval engine and object storage
+
+Astarex provides retrieval for retrieval-augmented generation (RAG), returning context with versioned citations. Start with an embedded inverted index and BM25 ranking. Add exact scans over authorized vectors, using normalized dot products for cosine similarity and rejecting zero-norm inputs. Fuse hybrid results as in section 5.4. Callers handle embedding, prompt assembly and answer generation.
+
+| Layer | Boundaries | Purpose |
+| --- | --- | --- |
+| Text segments | Headings, paragraphs, length limits and optional overlap | Control context length and citation precision independently of object size. |
+| Immutable retrieval shards | Batch within a collection, protection boundary and vector space | Start with one shard for small collections. Append delta shards and invalidate superseded or deleted rows. Split or compact based on cache budget, write latency and rebuild cost. |
+| Storage objects | Inline, Pack and Chunk layouts in section 3.3 | Fabric handles compression, encryption, chunking, placement and replication. One logical shard may span multiple objects. Individual vectors and segments need no separate PUT. |
+
+For example, 10,000 float32 vectors of dimension 768 occupy 30,720,000 bytes (about 29.3 MiB) before overhead. Start with one logical vector shard and let the existing large-file policy split it. Pin the manifest, cache needed shards, compute top-K locally per shard and merge. Exact queries must cover all eligible live shards. Fail or report incomplete coverage if a shard is missing. Sharding alone does not reduce the work of an exhaustive scan.
+
+If measured memory, cold download volume or P95 latency exceeds the target, an optional retrieval adapter can use approximate indexes or an external vector database. Sync authorized data and deletions by collection revision. Return candidate IDs, scores and indexed revision. The trusted client filters against the current manifest and fetches text. If the index lags, search deltas, fall back locally or report incomplete coverage. External services stay outside the account root commit path. File access survives service outages.
+
+#### 4.5.6 Query routing and memory use
+
+1. **Select representations.** Track media type, revision, processing state and available representations. Build full-text indexes only from validated text or supplied extractions. Search only registered vector spaces. Ordinary binary originals are never scanned for content. Uploading a database file does not automatically open or index it.
+2. **Route queries.** Pin the collection revision and authorization scope on the trusted host. Resolve exact paths and revisions through the file index. Content queries can specify `text`, `vector` or `hybrid`. Apply explicit phrase or identifier constraints first. General queries use parallel retrieval for text and compatible vectors, full text for text alone or similarity for vectors alone. Cross-modal comparisons require a shared vector space.
+3. **Rank and deduplicate.** Map both result lists to source revisions and keep each source's best rank per channel. Fuse using `sum(weight / (k + rank))` with one-based ranks, zero contribution from missing hits and a positive smoothing constant `k`. Use equal weights unless the query overrides them. Preserve authorized locations and break ties by stable ID. Keep raw BM25 and cosine scores separate.
+4. **Load on demand.** Select compatible immutable shards from the manifest, verify and decrypt them, then hand them to the engine. Small indexes may stay in memory. Scan large vector files in batches while maintaining top-K. Restore registered local index databases from consistent snapshots into protected device storage. The engine may use a page cache or read-only memory mapping. Bound disk cache and working memory, preserving durable copies on eviction. Exact scans can bound memory use but still read every eligible vector.
+
+#### 4.5.7 Database snapshots and incremental sync (planned)
+
+Object storage holds consistent versions. A database engine on a device or server executes queries. Any database file can be stored as an ordinary file. Enable database synchronization only for formats with known consistent export, verification and restore procedures. Today `ax push --watch` skips unchanged files using in-process content hashes. A restart resets its baseline. It guarantees neither within-file deltas nor transactional database consistency.
+
+| Object | Writer output | Subsequent transfers |
+| --- | --- | --- |
+| SQLite | Create a consistent snapshot through the Online Backup API or accept a completed consistent export. Group whole pages into fixed-size logical blocks. | Compare protected block digests within the same database. Upload changed blocks and a new manifest. Snapshot creation and comparison may still read the entire file. |
+| Vector collection | Publish an immutable manifest for added vectors, invalidated IDs and index shards. | Sync new or replaced shards and deletion records. Compaction, model changes or rebuilding a monolithic index can cause large transfers. |
+| Third-party database | Obtain a complete file set and version information via an engine-supported snapshot or export. | Reuse individual files only when the engine guarantees a consistent restore. Transfer a complete snapshot when uncertain. |
+
+1. **Publish.** Start with one writer and multiple readers. Record database ID, engine and format versions, base commit, file length, page size, ordered block references and checksums. Reuse unchanged immutable blocks and their decryption metadata under the same protection policy. Persist new objects before publishing a complete manifest by root CAS. Reject competing updates to the same database revision. Never merge database binaries.
+2. **Restore.** Pin one published generation. Reuse verified local blocks, download missing blocks and reconstruct to the target length in a separate directory. Verify checksums and engine integrity before atomically switching the local active version reference. Use the new version for new connections and retain the previous one until its readers close. Resume by requesting missing blocks. Never overwrite an open database in place.
+3. **Limits.** SQLite WAL can contain committed transactions. Never assemble a snapshot from independently synchronized live `.db`, `-wal` and `-shm` files or use a shared mount for cross-host WAL writes. Lower recovery latency would require separate engine-aware log replication and checkpoint handling. For rebuildable local databases, devices can sync just the sources and vectors and rebuild indexes locally.
+
+See the [SQLite Online Backup API](https://www.sqlite.org/backup.html) and [SQLite WAL](https://www.sqlite.org/wal.html).
 
 ---
 
@@ -374,8 +477,8 @@ flowchart TD
     classDef default fill:none;
 
     MOBILE["Mobile Agent\n(Low Bandwidth / Battery)"] -->|"1. Local Locate()"| HINT["LocationHint:\n85% AWS us-west-2"]
-    HINT -->|"2. Mint 10-min Read-Only UCAN\n+ Pass ax:// URI"| SCHED["Compute Scheduler\n(Octpex / K8s / Ray)"]
-    SCHED -->|"3. Dispatch Job to\nAWS us-west-2 Node"| WORKER["Edge Compute Worker\n(Airlok MicroVM)"]
+    HINT -->|"2. Mint 10-min Read-Only UCAN\n+ Pass ax:// URI"| SCHED["Compute Scheduler\n(Region and access constraints)"]
+    SCHED -->|"3. Dispatch Job to\nAWS us-west-2 Node"| WORKER["Edge Compute Worker\n(MicroVM)"]
     WORKER -->|"4. Task-scoped ax_read"| MCP["Trusted host outside VM\nax mcp serve"]
     MCP -->|"5. Read in-region"| S3["AWS S3 us-west-2"]
     WORKER -->|"6. Return 2KB Summary"| MOBILE
@@ -385,6 +488,16 @@ flowchart TD
 1. **Mount Initialization:** `ax mount ax://andy@abloz.com/docs /mnt/docs --token <ucan>` parses the UCAN token and registers a local FUSE filesystem.
 2. **Single-Identity / Sandbox Mode (Default):** All `getattr()` calls project `uid`/`gid` to the mounting user. POSIX mode bits are dynamically synthesized from UCAN capabilities (`ax/read` $\rightarrow$ `0444`; `ax/read+write` $\rightarrow$ `0644`). Unauthorized `write()` or `chmod +w` calls are rejected immediately in the FUSE handler with `EACCES`/`EROFS`.
 3. **Multi-User Host Mode:** On each kernel syscall, the FUSE daemon inspects `fuse_ctx.uid`, resolves the mapped Astarex identity via local `/etc/passwd`/LDAP/OIDC table, and authorizes against that user's token/ACL.
+
+### 5.4 Collection Writes, Retrieval and Recovery (Planned)
+
+1. **Writes and concurrency.** Check account, scope, operation and source permissions. Identify repeated imports by collection, source ID, input revision and processing parameters. Reusing a request ID for the same principal, collection and payload returns the previous result. Reject different payloads under that ID. Regenerate only affected segments. After direct file edits, compare file versions on read, invalidate stale derivatives and revalidate before inclusion.
+2. **Atomic publication.** Persist new content, derivatives and the manifest within one account, then publish by root CAS as in section 3.2. Check the expected record revision before committing. Retry unrelated concurrent changes against the new root. Return a conflict for edits to the same record. Existing `PutBatch` supports single-account batch writes. Conditional writes, deletions and manifest updates together require an extended commit interface. Authorize cross-account references independently. Atomic commits cover one account only.
+3. **Index construction.** Build new shards in the background against a collection revision and index parameters. Verify input versions and completeness before publication. Discard failed or stale builds. Filter superseded hits, scan current unindexed text to fill gaps and report vector coverage with full-text results. Switching models replaces only related vectors and index references.
+4. **Query and fetch.** The trusted host narrows user, group and verified attribute grants to task permissions before selecting candidates. Fuse text and vector results as described in section 4.5.6. Before returning top-K results or counts, check source revisions, grants, validity and forget markers. Require read access to every referenced source. Exclude records when permissions cannot be verified. Apply the same checks to cached hits and require historical read access for older citations.
+5. **Deletion and recovery.** Removing a source drops its current reference and suppresses dependent segments and memories. Store protected forget markers outside the collection restore scope. Reapply current markers and validate source revisions during restore. Rebuild incompatible indexes. Suspend affected recall if marker state is unavailable or unverifiable. The existing single-prefix `Rollback` cannot atomically restore a collection spanning several roots. Publish the restore in one new collection commit. Physical reclamation follows the reachability and retention rules in section 3.3.
+
+Explicitly encrypt sensitive derivatives according to source requirements. Separate indexes by protection level. AXM1 covers filesystem metadata only. It does not automatically encrypt collection manifests, text or vectors written as regular files. Trusted hosts must keep index shards, keys and unauthorized hits from restricted principals.
 
 ---
 
@@ -443,6 +556,9 @@ astarex/
 ```
 
 ### 6.2 Phased Implementation Roadmap
-* **Phase 1 — Core Kernel & Personal Hybrid MVP:** Implement `pkg/uri`, `pkg/starmap`, `pkg/orbit`, `pkg/store` (`s3.go` + `localfs.go`), `pkg/index` (CAS), `pkg/data` (3-tier layout + optional E2E encryption), `pkg/policy`, `cmd/ax` CLI, and `pkg/mcp`. Acceptance covers fresh-device root discovery after reweighting, concurrent commits, restoring `.agents/` while `/docs/` changes, recovering `vault` from backup alone, and granting access to just one file in a shared Pack.
+
+Optional modules follow section 4.5. P0 covers records, conditional commits, exact file lookup, full-text search and scope isolation. P1 adds vector shards and hybrid search. P2 enables offline multi-device edits once a durable operations log and conflict handling are available. The core storage roadmap follows independently.
+
+* **Phase 1 — Core Kernel & Personal Hybrid MVP:** Implement `pkg/uri`, `pkg/starmap`, `pkg/orbit`, `pkg/store` (`s3.go` + `localfs.go`), `pkg/index` (CAS), `pkg/data` (3-tier layout + optional E2E encryption), `pkg/policy`, `cmd/ax` CLI, and `pkg/mcp`. Acceptance covers fresh-device root discovery after reweighting, concurrent commits, restoring `agents/` while `/docs/` changes, recovering `vault` from backup alone, and granting access to just one file in a shared Pack.
 * **Phase 2 — Multi-Device Mounts, Rclone & Homepage Gateway:** Deliver `pkg/mount/fuse.go` (with UCAN-to-POSIX projection), `pkg/store/rclone.go`, `pkg/mount/passthrough.go`, and `pkg/gateway/homepage.go`.
 * **Phase 3 — Mobile SDK, Push Sync & Enterprise Federation:** Export mobile libraries via `gomobile` (iOS FileProvider / Android SAF), add optional lightweight index-change push notifications, `pkg/gateway/s3gw.go`, and multi-user OIDC/LDAP host mapping.

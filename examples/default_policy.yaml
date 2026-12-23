@@ -2,7 +2,7 @@
 # encrypt_files: ["/docs/tax.pdf"]
 # encrypt_directories: ["/private"]
 rules:
-  - prefix: /.agents
+  - prefix: /agents
     class: vault
     encryption: none
     replicas: 2

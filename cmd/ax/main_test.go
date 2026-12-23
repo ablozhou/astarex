@@ -187,7 +187,7 @@ func TestEncryptedFileAndDirectory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "policy.yaml"), []byte(rules), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for p, want := range map[string]bool{"/one": true, "/tax": true, "/tax2": false, "/private/data": true, "/private2/data": false, "/.agents/note": false} {
+	for p, want := range map[string]bool{"/one": true, "/tax": true, "/tax2": false, "/private/data": true, "/private2/data": false, "/agents/note": false} {
 		u := "ax://" + p
 		if err := cmdPut(ctx, []string{src, u}); err != nil {
 			t.Fatal(err)

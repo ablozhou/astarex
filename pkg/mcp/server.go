@@ -404,7 +404,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "ax_snapshot_rollback",
-			"description": "Rollback a directory prefix (e.g. .agents/) to a prior snapshot commit ID.",
+			"description": "Rollback a directory prefix (e.g. agents/) to a prior snapshot commit ID.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

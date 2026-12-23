@@ -145,7 +145,7 @@ if ($LASTEXITCODE -ne 0) { throw "R2 initialization failed" }
 Look for `home_pool=r2-primary` in the output, for example:
 
 ```text
-Index metadata is encrypted. File contents, including /.agents, are unencrypted by default. Use ax put --encrypt for private data.
+Index metadata is encrypted. File contents, including /agents, are unencrypted by default. Use ax put --encrypt for private data.
 Keep a protected offline copy of this home. R2 alone cannot restore your keys, account configuration or local vault backup.
 Initialized Astarex at C:\Users\abloz\.axstore
 Default account: ax://andy@local/ (user_hash=769d7462e32c, home_pool=r2-primary)
@@ -159,7 +159,7 @@ Initialization repeats the bucket check and rejects an existing remote root for 
 
 ## 5. Verify file placement and encryption
 
-Run these checks in the new test space. The examples use `ax://~/` to address the current user. New accounts encrypt metadata by default. File contents, including files under `/.agents`, default to plaintext unless you request encryption or set a [file or directory policy](KEYS.md#2-metadata-boundaries).
+Run these checks in the new test space. The examples use `ax://~/` to address the current user. New accounts encrypt metadata by default. File contents, including files under `/agents`, default to plaintext unless you request encryption or set a [file or directory policy](KEYS.md#2-metadata-boundaries).
 
 **Linux / macOS**
 

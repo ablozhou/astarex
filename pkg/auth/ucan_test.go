@@ -43,8 +43,8 @@ func TestUCANIssueAttenuateAndVerify(t *testing.T) {
 
 	// Escalation must be rejected
 	if _, err := Attenuate(rootTok, agentPriv, "worker-2", time.Hour, []Capability{
-		{With: "ax://andy@abloz.com/.agents/*", Can: CapRead},
+		{With: "ax://andy@abloz.com/agents/*", Can: CapRead},
 	}); err == nil {
-		t.Fatalf("expected escalation to /.agents/* to be denied")
+		t.Fatalf("expected escalation to /agents/* to be denied")
 	}
 }

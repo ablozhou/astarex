@@ -11,7 +11,7 @@ func TestEncodeDecodeRecord(t *testing.T) {
 	_, _ = rand.Read(key)
 
 	plain := bytes.Repeat([]byte("astarex-memory-vault-line\n"), 200)
-	enc, comp, digest, err := EncodeRecord(plain, "memory.md", true, key, []byte("/.agents/memory.md"))
+	enc, comp, digest, err := EncodeRecord(plain, "memory.md", true, key, []byte("/agents/memory.md"))
 	if err != nil {
 		t.Fatalf("EncodeRecord: %v", err)
 	}
@@ -19,7 +19,7 @@ func TestEncodeDecodeRecord(t *testing.T) {
 		t.Fatalf("expected Zstd compression for .md")
 	}
 
-	dec, err := DecodeRecord(enc, comp, true, key, []byte("/.agents/memory.md"), digest)
+	dec, err := DecodeRecord(enc, comp, true, key, []byte("/agents/memory.md"), digest)
 	if err != nil {
 		t.Fatalf("DecodeRecord: %v", err)
 	}
@@ -28,7 +28,7 @@ func TestEncodeDecodeRecord(t *testing.T) {
 	}
 
 	// Wrong AAD must fail
-	if _, err := DecodeRecord(enc, comp, true, key, []byte("/.agents/other.md"), digest); err == nil {
+	if _, err := DecodeRecord(enc, comp, true, key, []byte("/agents/other.md"), digest); err == nil {
 		t.Fatalf("expected AAD mismatch to fail")
 	}
 }

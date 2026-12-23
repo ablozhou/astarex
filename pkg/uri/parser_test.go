@@ -71,11 +71,11 @@ func TestParse(t *testing.T) {
 		},
 		{
 			name:     "path normalization",
-			raw:      "ax://~/docs/../.agents/memory.json",
+			raw:      "ax://~/docs/../agents/memory.json",
 			wantUser: "andy",
 			wantDom:  "abloz.com",
-			wantPath: "/.agents/memory.json",
-			wantStr:  "ax://andy@abloz.com/.agents/memory.json",
+			wantPath: "/agents/memory.json",
+			wantStr:  "ax://andy@abloz.com/agents/memory.json",
 		},
 	}
 
